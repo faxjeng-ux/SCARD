@@ -68,7 +68,10 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     _backImagePath = c.backImagePath;
     _avatarPath = c.avatarPath;
     _rawText = c.rawText;
-    _groupCtrl = TextEditingController(text: c.groupName);
+    _plantCode = c.plantBadge.isNotEmpty
+        ? c.plantBadge
+        : _security.employeePlantCode;
+    _deptCtrl = TextEditingController(text: c.department);
     _nameCtrl = TextEditingController(text: c.name);
     _titleCtrl = TextEditingController(text: c.title);
     _companyCtrl = TextEditingController(text: c.company);
