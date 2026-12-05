@@ -176,7 +176,6 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     if (mounted) setState(() => _avatarPath = dest);
   }
 
-  /// 補拍名片背面並使用自動邊緣偵測裁切
   Future<void> _captureBackSide() async {
     String? rawPath;
     XFile? xFile;
@@ -436,50 +435,6 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: widget.returnDraftOnly
-          ? null
-          : SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onPressed: _addFollowUpNote,
-                        icon: const Icon(Icons.edit_note),
-                        label: const Text(
-                          '新增跟進',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onPressed: _showShareSheet,
-                        icon: const Icon(Icons.share_outlined),
-                        label: const Text(
-                          '分享名片',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
     );
   }
 
@@ -739,6 +694,50 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
           ],
         ),
       ),
+      bottomNavigationBar: widget.returnDraftOnly
+          ? null
+          : SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: _addFollowUpNote,
+                        icon: const Icon(Icons.edit_note),
+                        label: const Text(
+                          '新增跟進',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: _showShareSheet,
+                        icon: const Icon(Icons.share_outlined),
+                        label: const Text(
+                          '分享名片',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
     );
   }
 
