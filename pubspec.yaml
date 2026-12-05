@@ -1,0 +1,35 @@
+name: s_card
+description: S-CARD v2.5 - SWICO On-Device 4-Language Business Card & Contact Security App (Android & iOS).
+publish_to: 'none'
+version: 2.5.0+7
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  google_mlkit_text_recognition: ^0.14.0
+  google_mlkit_barcode_scanning: ^0.13.0
+  cunning_document_scanner: ^1.4.0
+  image_picker: ^1.1.2
+  file_picker: ^8.1.2
+  local_auth: ^2.3.0
+  qr_flutter: ^4.1.0
+  http: ^1.2.2
+  package_info_plus: ^8.1.0
+  open_filex: ^4.5.0
+  sqflite: ^2.3.3+1
+  path: ^1.9.0
+  path_provider: ^2.1.4
+  share_plus: ^10.0.2
+  url_launcher: ^6.3.0
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

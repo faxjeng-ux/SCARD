@@ -1,0 +1,240 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:local_auth/local_auth.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import '../models/business_card.dart';
+
+class SecurityService extends ChangeNotifier {
+  static final SecurityService instance = SecurityService._();
+  SecurityService._();
+
+  static const String templateNavy = 'navy';       // 模板 A：SWICO 企業深海藍
+  static const String templateMinimal = 'minimal'; // 模板 B：極簡商務白（含快捷鈕）
+  static const String templateDark = 'dark';       // 模板 C：工業暗黑戰情版
+
+  static const allowedDomains = [
+    '@swicovp.com',
+    '@swico.com.tw',
+    '@swico.com.cn',
+  ];
+
+  static const String defaultDriveFolderUrl =
+      'https://drive.google.com/drive/folders/1fX8v72W0vZuk-YSOu0hHqOA4ukIv34tT?usp=sharing';
+
+  static const Duration idleTimeout = Duration(minutes: 15);
+
+  final LocalAuthentication _localAuth = LocalAuthentication();
+
+  bool _isLocked = false;
+  bool _privacyMaskEnabled = false;
+  bool _lockEnabled = true;
+  String _themeTemplate = templateNavy;
+  String _employeeName = 'SWICO 同仁';
+  String _employeeTitle = '';
+  String _employeePhone = '';
+  String _employeeEmail = '';
+  String _employeePlant = BusinessCard.swicoPlants.first;
+  String _myCardImagePath = '';
+  String _updateManifestUrl = '';
+  String _ollamaEndpoint = '';
+  int _backupIntervalDays = 7;
+  DateTime? _lastBackupAt;
+  DateTime _lastActivity = DateTime.now();
+  Timer? _idleTimer;
+
+  bool get isLocked => _isLocked && _lockEnabled;
+  bool get privacyMaskEnabled => _privacyMaskEnabled;
+  bool get lockEnabled => _lockEnabled;
+  String get themeTemplate => _themeTemplate;
+  String get employeeName => _employeeName;
+  String get employeeTitle => _employeeTitle;
+  String get employeePhone => _employeePhone;
+  String get employeeEmail => _employeeEmail;
+  String get employeePlant => _employeePlant;
+  String get myCardImagePath => _myCardImagePath;
+  String get updateManifestUrl => _updateManifestUrl;
+  String get ollamaEndpoint => _ollamaEndpoint;
+  int get backupIntervalDays => _backupIntervalDays;
+  DateTime? get lastBackupAt => _lastBackupAt;
+
+  String get watermarkText {
+    final now = DateTime.now();
+    final ts =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final idPart = _employeeEmail.isNotEmpty ? _employeeEmail : _employeeName;
+    return 'SWICO 內部機密 · $_employeePlant · $idPart · $ts';
+  }
+
+  BusinessCard buildMyPersonalCard() {
+    return BusinessCard(
+      scope: BusinessCard.scopeCompany,
+      groupName: _employeePlant,
+      name: _employeeName,
+      title: _employeeTitle,
+      company: '崇瑋工業股份有限公司 SWICO',
+      mobile: _employeePhone,
+      email: _employeeEmail,
+      imagePath: _myCardImagePath,
+    );
+  }
+
+  Future<void> init() async {
+    await _loadSettings();
+    _startIdleTimer();
+  }
+
+  Future<File> _settingsFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File(p.join(dir.path, 'scard_security.json'));
+  }
+
+  Future<void> _loadSettings() async {
+    try {
+      final file = await _settingsFile();
+      if (await file.exists()) {
+        final data = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+        _employeeName = (data['employeeName'] ?? 'SWICO 同仁') as String;
+        _employeeTitle = (data['employeeTitle'] ?? '') as String;
+        _employeePhone = (data['employeePhone'] ?? '') as String;
+        _employeeEmail = (data['employeeEmail'] ?? '') as String;
+        final plant = (data['employeePlant'] ?? '') as String;
+        if (BusinessCard.swicoPlants.contains(plant)) _employeePlant = plant;
+        final tpl = (data['themeTemplate'] ?? templateNavy) as String;
+        if ([templateNavy, templateMinimal, templateDark].contains(tpl)) {
+          _themeTemplate = tpl;
+        }
+        _myCardImagePath = (data['myCardImagePath'] ?? '') as String;
+        _lockEnabled = (data['lockEnabled'] ?? true) as bool;
+        _updateManifestUrl = (data['updateManifestUrl'] ?? '') as String;
+        _ollamaEndpoint = (data['ollamaEndpoint'] ?? '') as String;
+        _backupIntervalDays = (data['backupIntervalDays'] ?? 7) as int;
+        final lastStr = data['lastBackupAt'] as String?;
+        if (lastStr != null) _lastBackupAt = DateTime.tryParse(lastStr);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persist() async {
+    final file = await _settingsFile();
+    await file.writeAsString(jsonEncode({
+      'employeeName': _employeeName,
+      'employeeTitle': _employeeTitle,
+      'employeePhone': _employeePhone,
+      'employeeEmail': _employeeEmail,
+      'employeePlant': _employeePlant,
+      'themeTemplate': _themeTemplate,
+      'myCardImagePath': _myCardImagePath,
+      'lockEnabled': _lockEnabled,
+      'updateManifestUrl': _updateManifestUrl,
+      'ollamaEndpoint': _ollamaEndpoint,
+      'backupIntervalDays': _backupIntervalDays,
+      'lastBackupAt': _lastBackupAt?.toIso8601String(),
+    }));
+  }
+
+  Future<void> saveMyCardImage(String path) async {
+    _myCardImagePath = path;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> saveProfile({
+    required String name,
+    required String title,
+    required String phone,
+    required String email,
+    required String plant,
+    required String themeTemplate,
+    required bool lockEnabled,
+    required int backupIntervalDays,
+    required String updateManifestUrl,
+    required String ollamaEndpoint,
+  }) async {
+    _employeeName = name.trim().isEmpty ? 'SWICO 同仁' : name.trim();
+    _employeeTitle = title.trim();
+    _employeePhone = phone.trim();
+    _employeeEmail = email.trim().toLowerCase();
+    _employeePlant = plant;
+    _themeTemplate = themeTemplate;
+    _lockEnabled = lockEnabled;
+    _backupIntervalDays = backupIntervalDays;
+    _updateManifestUrl = updateManifestUrl.trim();
+    _ollamaEndpoint = ollamaEndpoint.trim();
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> markBackupCompleted() async {
+    _lastBackupAt = DateTime.now();
+    await _persist();
+    notifyListeners();
+  }
+
+  static bool isValidCorporateEmail(String email) {
+    final trimmed = email.trim().toLowerCase();
+    if (trimmed.isEmpty) return true;
+    return allowedDomains.any((domain) => trimmed.endsWith(domain));
+  }
+
+  void togglePrivacyMask() {
+    _privacyMaskEnabled = !_privacyMaskEnabled;
+    notifyListeners();
+  }
+
+  void recordActivity() {
+    _lastActivity = DateTime.now();
+  }
+
+  void checkIdleTimeout() {
+    if (!_lockEnabled) return;
+    if (DateTime.now().difference(_lastActivity) >= idleTimeout) {
+      lockNow();
+    }
+  }
+
+  void lockNow() {
+    if (!_lockEnabled) return;
+    _isLocked = true;
+    notifyListeners();
+  }
+
+  Future<bool> authenticateAndUnlock() async {
+    try {
+      final canCheck = await _localAuth.canCheckBiometrics;
+      final isSupported = await _localAuth.isDeviceSupported();
+      if (!canCheck && !isSupported) {
+        _isLocked = false;
+        recordActivity();
+        notifyListeners();
+        return true;
+      }
+
+      final didAuth = await _localAuth.authenticate(
+        localizedReason: '請驗證生物辨識或裝置密碼以解鎖 S-CARD 企業名片庫',
+        options: const AuthenticationOptions(
+          biometricOnly: false,
+          stickyAuth: true,
+        ),
+      );
+      if (didAuth) {
+        _isLocked = false;
+        recordActivity();
+        notifyListeners();
+      }
+      return didAuth;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _startIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      checkIdleTimeout();
+    });
+  }
+}

@@ -1,0 +1,432 @@
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
+import '../models/business_card.dart';
+import '../services/backup_service.dart';
+import '../services/security_service.dart';
+import '../services/update_service.dart';
+
+class SettingsScreen extends StatefulWidget {
+  final VoidCallback? onProfileSaved;
+  const SettingsScreen({super.key, this.onProfileSaved});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final _security = SecurityService.instance;
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _phoneCtrl;
+  late final TextEditingController _emailCtrl;
+  late final TextEditingController _updateUrlCtrl;
+  late final TextEditingController _ollamaCtrl;
+  late String _selectedPlant;
+  late String _selectedTemplate;
+  late bool _lockEnabled;
+  late int _backupIntervalDays;
+  List<File> _localBackups = [];
+  String _versionLabel = '載入中...';
+  String? _emailError;
+  bool _busyBackup = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: _security.employeeName);
+    _titleCtrl = TextEditingController(text: _security.employeeTitle);
+    _phoneCtrl = TextEditingController(text: _security.employeePhone);
+    _emailCtrl = TextEditingController(text: _security.employeeEmail);
+    _updateUrlCtrl = TextEditingController(text: _security.updateManifestUrl);
+    _ollamaCtrl = TextEditingController(text: _security.ollamaEndpoint);
+    _selectedPlant = BusinessCard.swicoPlants.contains(_security.employeePlant)
+        ? _security.employeePlant
+        : BusinessCard.swicoPlants.first;
+    _selectedTemplate = _security.themeTemplate;
+    _lockEnabled = _security.lockEnabled;
+    _backupIntervalDays = _security.backupIntervalDays;
+    _loadInfo();
+  }
+
+  Future<void> _loadInfo() async {
+    final v = await UpdateService.getCurrentVersionLabel();
+    final list = await BackupService.listLocalBackups();
+    if (mounted) {
+      setState(() {
+        _versionLabel = v;
+        _localBackups = list;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _titleCtrl.dispose();
+    _phoneCtrl.dispose();
+    _emailCtrl.dispose();
+    _updateUrlCtrl.dispose();
+    _ollamaCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final email = _emailCtrl.text.trim();
+    if (!SecurityService.isValidCorporateEmail(email)) {
+      setState(() {
+        _emailError = '僅允許崇瑋企業網域 (@swicovp.com, @swico.com.tw, @swico.com.cn)';
+      });
+      return;
+    }
+
+    await _security.saveProfile(
+      name: _nameCtrl.text,
+      title: _titleCtrl.text,
+      phone: _phoneCtrl.text,
+      email: email,
+      plant: _selectedPlant,
+      themeTemplate: _selectedTemplate,
+      lockEnabled: _lockEnabled,
+      backupIntervalDays: _backupIntervalDays,
+      updateManifestUrl: _updateUrlCtrl.text,
+      ollamaEndpoint: _ollamaCtrl.text,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已更新崇瑋員工資訊、UI 模板與資安設定')),
+    );
+    widget.onProfileSaved?.call();
+    if (Navigator.canPop(context)) Navigator.pop(context, true);
+  }
+
+  Future<void> _backupNow() async {
+    setState(() => _busyBackup = true);
+    try {
+      await BackupService.exportAndShareBackup();
+      await _loadInfo();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('備份失敗：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _busyBackup = false);
+    }
+  }
+
+  Future<void> _restoreFromFilePicker() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      if (result == null || result.files.single.path == null) return;
+      await _restoreFile(File(result.files.single.path!));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('還原失敗：$e')),
+      );
+    }
+  }
+
+  Future<void> _restoreFile(File file) async {
+    setState(() => _busyBackup = true);
+    try {
+      final res = await BackupService.restoreFromFile(file);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('還原完成：新增 ${res.restored} 張名片（略過重複 ${res.skipped} 張）'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('備份檔格式錯誤：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _busyBackup = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lastBackup = _security.lastBackupAt;
+    final lastText = lastBackup == null
+        ? '尚未執行過備份'
+        : '${lastBackup.year}-${lastBackup.month.toString().padLeft(2, '0')}-${lastBackup.day.toString().padLeft(2, '0')} '
+            '${lastBackup.hour.toString().padLeft(2, '0')}:${lastBackup.minute.toString().padLeft(2, '0')}';
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('SWICO 廠區、UI 模板與資安設定')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0D2B4E),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '崇瑋工業 SWICO · 數位製造文化',
+                  style: TextStyle(
+                    color: Color(0xFFF59E0B),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '目前版本：$_versionLabel（支援 Android & iOS）\n'
+                  '1. TWSW 台灣廠區 ｜ 2. VNSW 越南崇瑋 ｜ 3. VPSW 永福崇瑋',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Card(
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: Colors.grey.shade300),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        '版本與自動更新狀態',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE6EEF8),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '$_versionLabel Release',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF0D2B4E),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _updateUrlCtrl.text.trim().isEmpty
+                        ? '狀態：尚未設定 version.json，點擊下方可開啟 Drive 資料夾'
+                        : '狀態：已綁定 Google Drive 自動檢查更新',
+                    style: TextStyle(fontSize: 12.5, color: Colors.grey.shade700),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () => UpdateService.checkForUpdate(context),
+                      icon: const Icon(Icons.system_update_outlined),
+                      label: const Text('檢查 / 下載更新'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            '介面風格模板（可隨時切換）',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            value: _selectedTemplate,
+            decoration: const InputDecoration(
+              labelText: '選擇 UI 視覺模板',
+              prefixIcon: Icon(Icons.palette_outlined),
+            ),
+            items: const [
+              DropdownMenuItem(
+                value: SecurityService.templateNavy,
+                child: Text('模板 A：SWICO 企業深海藍（旗艦標準）'),
+              ),
+              DropdownMenuItem(
+                value: SecurityService.templateMinimal,
+                child: Text('模板 B：極簡商務白（清單一鍵撥號／傳 LINE）'),
+              ),
+              DropdownMenuItem(
+                value: SecurityService.templateDark,
+                child: Text('模板 C：工業暗黑戰情版（護眼／省電）'),
+              ),
+            ],
+            onChanged: (v) {
+              if (v != null) setState(() => _selectedTemplate = v);
+            },
+          ),
+          const Divider(height: 24),
+          const Text(
+            '個人資料（同步用於個人 QR 名片與防截圖浮水印）',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _nameCtrl,
+            decoration: const InputDecoration(labelText: '員工姓名'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _titleCtrl,
+            decoration: const InputDecoration(labelText: '職稱（選填）'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _phoneCtrl,
+            keyboardType: TextInputType.phone,
+            decoration: const InputDecoration(labelText: '手機號碼（選填）'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _emailCtrl,
+            keyboardType: TextInputType.emailAddress,
+            decoration: InputDecoration(
+              labelText: 'SWICO 企業信箱',
+              hintText: 'name@swicovp.com',
+              errorText: _emailError,
+            ),
+            onChanged: (_) {
+              if (_emailError != null) setState(() => _emailError = null);
+            },
+          ),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            value: _selectedPlant,
+            decoration: const InputDecoration(labelText: '所屬廠區'),
+            items: BusinessCard.swicoPlants
+                .map((p) => DropdownMenuItem(value: p, child: Text(p)))
+                .toList(),
+            onChanged: (v) {
+              if (v != null) setState(() => _selectedPlant = v);
+            },
+          ),
+          const SizedBox(height: 10),
+          SwitchListTile(
+            title: const Text('15 分鐘閒置自動鎖定 ＋ 生物辨識'),
+            subtitle: const Text('支援指紋 / Face ID 解鎖'),
+            value: _lockEnabled,
+            onChanged: (v) => setState(() => _lockEnabled = v),
+          ),
+          const Divider(height: 24),
+          const Text(
+            '版本自動更新（Google Drive）',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _updateUrlCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Google Drive version.json 下載連結（選填）',
+              hintText: 'https://drive.google.com/uc?export=download&id=...',
+            ),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () => UpdateService.checkForUpdate(context),
+            icon: const Icon(Icons.system_update_outlined),
+            label: const Text('檢查 Google Drive 新版本'),
+          ),
+          const Divider(height: 24),
+          const Text(
+            '內網 Ollama AI 精修（選配）',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _ollamaCtrl,
+            decoration: const InputDecoration(
+              labelText: '工作站 Ollama 位址（例如 http://192.168.1.50:11434）',
+            ),
+          ),
+          const Divider(height: 24),
+          const Text(
+            '週期備份與還原',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<int>(
+            value: _backupIntervalDays,
+            decoration: const InputDecoration(labelText: '自動本機備份週期'),
+            items: const [
+              DropdownMenuItem(value: 0, child: Text('關閉自動備份')),
+              DropdownMenuItem(value: 1, child: Text('每日自動備份')),
+              DropdownMenuItem(value: 7, child: Text('每週自動備份（建議）')),
+              DropdownMenuItem(value: 30, child: Text('每月自動備份')),
+            ],
+            onChanged: (v) {
+              if (v != null) setState(() => _backupIntervalDays = v);
+            },
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '上次備份時間：$lastText',
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _busyBackup ? null : _backupNow,
+                  icon: const Icon(Icons.backup_outlined),
+                  label: const Text('立即備份並匯出'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _busyBackup ? null : _restoreFromFilePicker,
+                  icon: const Icon(Icons.restore_outlined),
+                  label: const Text('從檔案還原'),
+                ),
+              ),
+            ],
+          ),
+          if (_localBackups.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ..._localBackups.take(5).map((f) {
+              return ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.history),
+                title: Text(p.basename(f.path), style: const TextStyle(fontSize: 13)),
+                trailing: TextButton(
+                  onPressed: _busyBackup ? null : () => _restoreFile(f),
+                  child: const Text('還原'),
+                ),
+              );
+            }),
+          ],
+          const SizedBox(height: 20),
+          FilledButton(
+            onPressed: _save,
+            child: const Text('儲存並立即套用'),
+          ),
+        ],
+      ),
+    );
+  }
+}
