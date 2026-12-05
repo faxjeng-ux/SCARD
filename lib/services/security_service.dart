@@ -11,9 +11,13 @@ class SecurityService extends ChangeNotifier {
   static final SecurityService instance = SecurityService._();
   SecurityService._();
 
-  static const String templateNavy = 'navy';       // 模板 A：SWICO 企業深海藍
+  static const String templateNavy = 'navy'; // 模板 A：SWICO 企業深海藍
   static const String templateMinimal = 'minimal'; // 模板 B：極簡商務白（含快捷鈕）
-  static const String templateDark = 'dark';       // 模板 C：工業暗黑戰情版
+  static const String templateDark = 'dark'; // 模板 C：工業暗黑戰情版
+
+  static const String roleMember = 'member';
+  static const String rolePlantLead = 'plant_lead';
+  static const String roleAdmin = 'admin';
 
   static const allowedDomains = [
     '@swicovp.com',
@@ -24,6 +28,9 @@ class SecurityService extends ChangeNotifier {
   static const String defaultDriveFolderUrl =
       'https://drive.google.com/drive/folders/1fX8v72W0vZuk-YSOu0hHqOA4ukIv34tT?usp=sharing';
 
+  /// 管理員統一預設之 version.json 直接下載連結（填入後 50 位同仁免手動輸入）
+  static const String defaultManifestUrl = '';
+
   static const Duration idleTimeout = Duration(minutes: 15);
 
   final LocalAuthentication _localAuth = LocalAuthentication();
@@ -32,6 +39,7 @@ class SecurityService extends ChangeNotifier {
   bool _privacyMaskEnabled = false;
   bool _lockEnabled = true;
   String _themeTemplate = templateNavy;
+  String _role = roleMember;
   String _employeeName = 'SWICO 同仁';
   String _employeeTitle = '';
   String _employeePhone = '';
@@ -40,6 +48,7 @@ class SecurityService extends ChangeNotifier {
   String _myCardImagePath = '';
   String _updateManifestUrl = '';
   String _ollamaEndpoint = '';
+  String _syncEndpoint = '';
   int _backupIntervalDays = 7;
   DateTime? _lastBackupAt;
   DateTime _lastActivity = DateTime.now();
@@ -49,14 +58,33 @@ class SecurityService extends ChangeNotifier {
   bool get privacyMaskEnabled => _privacyMaskEnabled;
   bool get lockEnabled => _lockEnabled;
   String get themeTemplate => _themeTemplate;
+  String get role => _role;
+  String get roleLabel {
+    switch (_role) {
+      case roleAdmin:
+        return '系統管理員';
+      case rolePlantLead:
+        return '廠區主管';
+      default:
+        return '一般成員';
+    }
+  }
+
+  bool get canManageHandover => _role == roleAdmin || _role == rolePlantLead;
+
   String get employeeName => _employeeName;
   String get employeeTitle => _employeeTitle;
   String get employeePhone => _employeePhone;
   String get employeeEmail => _employeeEmail;
   String get employeePlant => _employeePlant;
+  String get employeePlantCode => BusinessCard.extractPlantCode(_employeePlant);
   String get myCardImagePath => _myCardImagePath;
   String get updateManifestUrl => _updateManifestUrl;
+  String get effectiveManifestUrl => _updateManifestUrl.trim().isNotEmpty
+      ? _updateManifestUrl.trim()
+      : defaultManifestUrl;
   String get ollamaEndpoint => _ollamaEndpoint;
+  String get syncEndpoint => _syncEndpoint;
   int get backupIntervalDays => _backupIntervalDays;
   DateTime? get lastBackupAt => _lastBackupAt;
 
@@ -66,12 +94,13 @@ class SecurityService extends ChangeNotifier {
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
     final idPart = _employeeEmail.isNotEmpty ? _employeeEmail : _employeeName;
-    return 'SWICO 內部機密 · $_employeePlant · $idPart · $ts';
+    return 'SWICO 內部機密 · $employeePlantCode · $idPart · $ts';
   }
 
   BusinessCard buildMyPersonalCard() {
     return BusinessCard(
       scope: BusinessCard.scopeCompany,
+      plantCode: employeePlantCode,
       groupName: _employeePlant,
       name: _employeeName,
       title: _employeeTitle,
@@ -96,7 +125,8 @@ class SecurityService extends ChangeNotifier {
     try {
       final file = await _settingsFile();
       if (await file.exists()) {
-        final data = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+        final data =
+            jsonDecode(await file.readAsString()) as Map<String, dynamic>;
         _employeeName = (data['employeeName'] ?? 'SWICO 同仁') as String;
         _employeeTitle = (data['employeeTitle'] ?? '') as String;
         _employeePhone = (data['employeePhone'] ?? '') as String;
@@ -107,10 +137,15 @@ class SecurityService extends ChangeNotifier {
         if ([templateNavy, templateMinimal, templateDark].contains(tpl)) {
           _themeTemplate = tpl;
         }
+        final savedRole = (data['role'] ?? roleMember) as String;
+        if ([roleMember, rolePlantLead, roleAdmin].contains(savedRole)) {
+          _role = savedRole;
+        }
         _myCardImagePath = (data['myCardImagePath'] ?? '') as String;
         _lockEnabled = (data['lockEnabled'] ?? true) as bool;
         _updateManifestUrl = (data['updateManifestUrl'] ?? '') as String;
         _ollamaEndpoint = (data['ollamaEndpoint'] ?? '') as String;
+        _syncEndpoint = (data['syncEndpoint'] ?? '') as String;
         _backupIntervalDays = (data['backupIntervalDays'] ?? 7) as int;
         final lastStr = data['lastBackupAt'] as String?;
         if (lastStr != null) _lastBackupAt = DateTime.tryParse(lastStr);
@@ -127,10 +162,12 @@ class SecurityService extends ChangeNotifier {
       'employeeEmail': _employeeEmail,
       'employeePlant': _employeePlant,
       'themeTemplate': _themeTemplate,
+      'role': _role,
       'myCardImagePath': _myCardImagePath,
       'lockEnabled': _lockEnabled,
       'updateManifestUrl': _updateManifestUrl,
       'ollamaEndpoint': _ollamaEndpoint,
+      'syncEndpoint': _syncEndpoint,
       'backupIntervalDays': _backupIntervalDays,
       'lastBackupAt': _lastBackupAt?.toIso8601String(),
     }));
@@ -149,10 +186,12 @@ class SecurityService extends ChangeNotifier {
     required String email,
     required String plant,
     required String themeTemplate,
+    required String role,
     required bool lockEnabled,
     required int backupIntervalDays,
     required String updateManifestUrl,
     required String ollamaEndpoint,
+    required String syncEndpoint,
   }) async {
     _employeeName = name.trim().isEmpty ? 'SWICO 同仁' : name.trim();
     _employeeTitle = title.trim();
@@ -160,10 +199,12 @@ class SecurityService extends ChangeNotifier {
     _employeeEmail = email.trim().toLowerCase();
     _employeePlant = plant;
     _themeTemplate = themeTemplate;
+    _role = role;
     _lockEnabled = lockEnabled;
     _backupIntervalDays = backupIntervalDays;
     _updateManifestUrl = updateManifestUrl.trim();
     _ollamaEndpoint = ollamaEndpoint.trim();
+    _syncEndpoint = syncEndpoint.trim();
     await _persist();
     notifyListeners();
   }

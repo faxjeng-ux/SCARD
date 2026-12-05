@@ -44,7 +44,8 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
   bool _showBackSide = false;
   bool _refining = false;
 
-  late final TextEditingController _groupCtrl;
+  late String _plantCode;
+  late final TextEditingController _deptCtrl;
   late final TextEditingController _nameCtrl;
   late final TextEditingController _titleCtrl;
   late final TextEditingController _companyCtrl;
@@ -82,7 +83,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
 
   @override
   void dispose() {
-    _groupCtrl.dispose();
+    _deptCtrl.dispose();
     _nameCtrl.dispose();
     _titleCtrl.dispose();
     _companyCtrl.dispose();
@@ -114,8 +115,10 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
       scope: _scope,
       country: _country,
       tags: _tags,
+      plantCode: _scope == BusinessCard.scopeCompany ? _plantCode : '',
+      department: _scope == BusinessCard.scopeCompany ? _deptCtrl.text.trim() : '',
       groupName: _scope == BusinessCard.scopeCompany
-          ? _groupCtrl.text.trim()
+          ? BusinessCard.formatPlantLabel(_plantCode)
           : '',
       imagePath: _frontImagePath,
       backImagePath: _backImagePath,
@@ -176,6 +179,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     if (mounted) setState(() => _avatarPath = dest);
   }
 
+  /// 補拍名片背面並使用自動邊緣偵測裁切
   Future<void> _captureBackSide() async {
     String? rawPath;
     XFile? xFile;
@@ -281,15 +285,106 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     }
     setState(() => _refining = true);
     try {
-      final refined = await AiRefineService.refineWithLocalOllama(
-        _buildCardFromForm(),
-      );
-      if (refined != null && mounted) {
-        setState(() => _applyCardToControllers(refined));
+      final current = _buildCardFromForm();
+      final refined = await AiRefineService.refineWithLocalOllama(current);
+      if (refined == null || !mounted) return;
+      final diffs = AiRefineService.computeDiff(current, refined);
+      if (diffs.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已完成內網 AI 欄位精修')),
+          const SnackBar(content: Text('AI 精修完成，目前欄位皆已正確無需變更')),
         );
+        return;
       }
+
+      final selected = {for (final d in diffs) d.key: true};
+      final apply = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: const Text('AI 精修前後差異預覽'),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: diffs.length,
+                separatorBuilder: (_, __) => const Divider(height: 12),
+                itemBuilder: (_, idx) {
+                  final d = diffs[idx];
+                  return CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: selected[d.key] ?? true,
+                    onChanged: (v) => setDlg(() => selected[d.key] = v ?? false),
+                    title: Text(
+                      d.label,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '原：${d.before.isEmpty ? "（空白）" : d.before}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey,
+                            decoration: TextDecoration.lineThrough,
+                          ),
+                        ),
+                        Text(
+                          '新：${d.after}',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            color: Color(0xFF0D2B4E),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('套用勾選欄位'),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      if (apply != true || !mounted) return;
+      final prevSnapshot = current;
+      final merged = current.copyWith(
+        name: (selected['name'] ?? false) ? refined.name : current.name,
+        title: (selected['title'] ?? false) ? refined.title : current.title,
+        company: (selected['company'] ?? false) ? refined.company : current.company,
+        mobile: (selected['mobile'] ?? false) ? refined.mobile : current.mobile,
+        phone: (selected['phone'] ?? false) ? refined.phone : current.phone,
+        fax: (selected['fax'] ?? false) ? refined.fax : current.fax,
+        email: (selected['email'] ?? false) ? refined.email : current.email,
+        website: (selected['website'] ?? false) ? refined.website : current.website,
+        address: (selected['address'] ?? false) ? refined.address : current.address,
+      );
+      setState(() => _applyCardToControllers(merged));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('已套用勾選的 AI 精修欄位'),
+          action: SnackBarAction(
+            label: '復原',
+            onPressed: () {
+              if (mounted) {
+                setState(() => _applyCardToControllers(prevSnapshot));
+              }
+            },
+          ),
+        ),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -341,7 +436,16 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
   }
 
   Future<void> _save() async {
-    final updated = _buildCardFromForm();
+    final now = DateTime.now();
+    final ts =
+        '${now.month.toString().padLeft(2, '0')}/${now.day.toString().padLeft(2, '0')} '
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final logEntry = widget.isNew
+        ? '[$ts ${_security.employeeName}] 建立名片'
+        : '[$ts ${_security.employeeName}] 更新名片資料';
+    final prevLog = widget.card.auditLog.trim();
+    final nextLog = prevLog.isEmpty ? logEntry : '$logEntry\n$prevLog';
+    final updated = _buildCardFromForm().copyWith(auditLog: nextLog);
     if (widget.returnDraftOnly) {
       if (mounted) Navigator.pop(context, updated);
       return;
@@ -632,7 +736,28 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
             ),
             const SizedBox(height: 12),
             if (_scope == BusinessCard.scopeCompany) ...[
-              _field('群組 / 廠區標籤（如：1. TWSW、2. VNSW、3. VPSW）', _groupCtrl),
+              DropdownButtonFormField<String>(
+                value: BusinessCard.plantCodes.contains(_plantCode)
+                    ? _plantCode
+                    : BusinessCard.plantCodes.first,
+                decoration: const InputDecoration(
+                  labelText: '所屬廠區（結構化代碼）',
+                  prefixIcon: Icon(Icons.factory_outlined),
+                ),
+                items: BusinessCard.plantCodes
+                    .map(
+                      (code) => DropdownMenuItem(
+                        value: code,
+                        child: Text(BusinessCard.formatPlantLabel(code)),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setState(() => _plantCode = v);
+                },
+              ),
+              const SizedBox(height: 12),
+              _field('部門（選填，如：業務部、採購部）', _deptCtrl),
               if (widget.card.ownerName.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
@@ -687,6 +812,21 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                   Padding(
                     padding: const EdgeInsets.all(12),
                     child: SelectableText(_rawText),
+                  ),
+                ],
+              ),
+            ],
+            if (widget.card.auditLog.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ExpansionTile(
+                title: const Text('▶ 查看異動與交接紀錄'),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: SelectableText(
+                      widget.card.auditLog,
+                      style: const TextStyle(fontSize: 12.5, height: 1.4),
+                    ),
                   ),
                 ],
               ),

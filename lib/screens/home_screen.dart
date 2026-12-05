@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
@@ -26,7 +27,10 @@ class _HomeScreenState extends State<HomeScreen> {
   List<BusinessCard> _cards = [];
   String _scopeFilter = 'all';
   String _countryFilter = 'all';
-  String _versionLabel = 'v2.5.0';
+  String _versionLabel = 'v2.7.0';
+  Timer? _searchDebounce;
+  static const int _pageSize = 40;
+  bool _hasMore = false;
 
   @override
   void initState() {
@@ -43,6 +47,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _security.removeListener(_onSecurityUpdate);
     _searchController.dispose();
     super.dispose();
@@ -52,13 +57,31 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _loadCards() async {
+  void _onSearchChanged(String _) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      _loadCards();
+    });
+  }
+
+  Future<void> _loadCards({bool loadMore = false}) async {
+    final offset = loadMore ? _cards.length : 0;
     final list = await DatabaseService.instance.getAllCards(
       query: _searchController.text,
       scopeFilter: _scopeFilter,
       countryFilter: _countryFilter,
+      limit: _pageSize,
+      offset: offset,
     );
-    if (mounted) setState(() => _cards = list);
+    if (!mounted) return;
+    setState(() {
+      if (loadMore) {
+        _cards = [..._cards, ...list];
+      } else {
+        _cards = list;
+      }
+      _hasMore = list.length >= _pageSize;
+    });
   }
 
   Future<void> _importFromExternalFile() async {
@@ -254,7 +277,7 @@ class _HomeScreenState extends State<HomeScreen> {
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
             child: SearchBar(
               controller: _searchController,
-              hintText: '全文搜尋（繁簡相通 / 越文去聲調 / 標籤）...',
+              hintText: '多關鍵字搜尋（例：TWSW 採購 / 繁簡越文）...',
               leading: const Icon(Icons.search),
               trailing: [
                 if (_searchController.text.isNotEmpty)
@@ -266,7 +289,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     },
                   ),
               ],
-              onChanged: (_) => _loadCards(),
+              onChanged: _onSearchChanged,
             ),
           ),
           Padding(
@@ -332,10 +355,22 @@ class _HomeScreenState extends State<HomeScreen> {
                   )
                 : ListView.separated(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                    itemCount: _cards.length,
+                    itemCount: _cards.length + (_hasMore ? 1 : 0),
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
+                      if (index >= _cards.length) {
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: OutlinedButton(
+                            onPressed: () => _loadCards(loadMore: true),
+                            child: const Text('載入更多名片'),
+                          ),
+                        );
+                      }
                       final card = _cards[index];
+                      final snippet = _searchController.text.trim().isNotEmpty
+                          ? card.matchSnippet(_searchController.text)
+                          : '';
                       final hasAvatar = card.avatarPath.isNotEmpty &&
                           File(card.avatarPath).existsSync();
                       final subtitleParts = [
@@ -395,13 +430,23 @@ class _HomeScreenState extends State<HomeScreen> {
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 12.5),
                                 ),
+                              if (snippet.isNotEmpty && !masked)
+                                Text(
+                                  snippet,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: Color(0xFF1A73E8),
+                                  ),
+                                ),
                               const SizedBox(height: 4),
                               Wrap(
                                 spacing: 4,
                                 runSpacing: 4,
                                 children: [
-                                  if (card.groupName.isNotEmpty)
-                                    _pillTag(card.groupName.split(' ').first),
+                                  if (card.plantBadge.isNotEmpty)
+                                    _pillTag(card.plantBadge),
                                   if (card.country.isNotEmpty)
                                     _pillTag(card.country.split(' ').first),
                                   _pillTag(card.isCompany ? '公司共用' : '個人收藏'),

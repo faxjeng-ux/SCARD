@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -35,7 +36,7 @@ class UpdateService {
     BuildContext context, {
     bool silentIfLatest = false,
   }) async {
-    final manifestUrl = SecurityService.instance.updateManifestUrl;
+    final manifestUrl = SecurityService.instance.effectiveManifestUrl;
     if (manifestUrl.isEmpty) {
       if (!silentIfLatest && context.mounted) {
         _showDriveFolderDialog(context);
@@ -49,7 +50,7 @@ class UpdateService {
 
       final resp = await http
           .get(Uri.parse(manifestUrl))
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 12));
       if (resp.statusCode != 200) {
         throw Exception('HTTP ${resp.statusCode}');
       }
@@ -91,7 +92,7 @@ class UpdateService {
       builder: (ctx) => AlertDialog(
         title: const Text('前往 SWICO 更新資料夾'),
         content: const Text(
-          '尚未設定 version.json 自動檢查連結。\n您可以直接開啟 SWICO Google Drive 更新資料夾查看最新版本。',
+          '尚未綁定公司 version.json 自動檢查連結。\n您可以直接開啟 SWICO Google Drive 更新資料夾下載最新版本。',
         ),
         actions: [
           TextButton(
@@ -154,32 +155,152 @@ class UpdateService {
     BuildContext context,
     String apkUrl,
   ) async {
+    final progress = ValueNotifier<double?>(null);
+    final statusText = ValueNotifier<String>('正在連線至更新伺服器...');
+    bool cancelled = false;
+    final client = http.Client();
+
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('正在從 Google Drive 下載新版 APK...')),
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('下載新版 S-CARD'),
+        content: ValueListenableBuilder<double?>(
+          valueListenable: progress,
+          builder: (_, val, __) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              LinearProgressIndicator(value: val),
+              const SizedBox(height: 12),
+              ValueListenableBuilder<String>(
+                valueListenable: statusText,
+                builder: (_, text, __) => Text(
+                  text,
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              cancelled = true;
+              client.close();
+              Navigator.pop(ctx);
+            },
+            child: const Text('取消'),
+          ),
+        ],
+      ),
     );
+
     try {
-      final resp = await http
-          .get(Uri.parse(apkUrl))
-          .timeout(const Duration(minutes: 2));
-      final contentType = (resp.headers['content-type'] ?? '').toLowerCase();
-      // 若 Google Drive 回傳大檔病毒掃描警告網頁，改用系統瀏覽器開啟下載
-      if (resp.statusCode != 200 || contentType.contains('text/html')) {
-        await launchUrl(
-          Uri.parse(apkUrl),
-          mode: LaunchMode.externalApplication,
-        );
-        return;
+      final request = http.Request('GET', Uri.parse(apkUrl));
+      final streamed =
+          await client.send(request).timeout(const Duration(seconds: 30));
+
+      final contentType =
+          (streamed.headers['content-type'] ?? '').toLowerCase();
+      if (streamed.statusCode != 200 || contentType.contains('text/html')) {
+        throw Exception('伺服器回傳非 APK 檔案（可能需透過瀏覽器確認大檔下載）');
       }
+
+      final total = streamed.contentLength ?? 0;
+      int received = 0;
       final dir = await getTemporaryDirectory();
       final apkFile = File(p.join(dir.path, 'scard_update.apk'));
-      await apkFile.writeAsBytes(resp.bodyBytes);
-      await OpenFilex.open(apkFile.path);
-    } catch (_) {
-      await launchUrl(
-        Uri.parse(apkUrl),
-        mode: LaunchMode.externalApplication,
-      );
+      final sink = apkFile.openWrite();
+
+      await for (final chunk in streamed.stream) {
+        if (cancelled) {
+          await sink.close();
+          return;
+        }
+        sink.add(chunk);
+        received += chunk.length;
+        final mb = (received / (1024 * 1024)).toStringAsFixed(1);
+        if (total > 0) {
+          progress.value = received / total;
+          final totalMb = (total / (1024 * 1024)).toStringAsFixed(1);
+          statusText.value = '已下載 $mb MB / $totalMb MB';
+        } else {
+          statusText.value = '已下載 $mb MB...';
+        }
+      }
+      await sink.flush();
+      await sink.close();
+
+      // 驗證 APK 完整性（必須為 ZIP/APK 'PK' 檔頭且大於 1 MB）
+      final size = await apkFile.length();
+      final header = await apkFile.openRead(0, 2).first;
+      final isZipHeader =
+          header.length >= 2 && header[0] == 0x50 && header[1] == 0x4B;
+      if (!isZipHeader || size < 1024 * 1024) {
+        throw Exception('下載的 APK 檔案不完整（${(size / 1024).round()} KB）');
+      }
+
+      if (context.mounted) Navigator.pop(context);
+
+      final result = await OpenFilex.open(apkFile.path);
+      if (context.mounted && result.type != ResultType.done) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '無法自動開啟安裝程式（${result.message}），請確認已允許「安裝未知應用程式」。',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (cancelled || !context.mounted) return;
+      Navigator.pop(context);
+      _showRetryDialog(context, apkUrl, e.toString());
+    } finally {
+      client.close();
+      progress.dispose();
+      statusText.dispose();
     }
+  }
+
+  static void _showRetryDialog(
+    BuildContext context,
+    String apkUrl,
+    String reason,
+  ) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('更新下載未完成'),
+        content: Text(
+          '$reason\n\n您可以重試下載，或改用手機瀏覽器開啟 Google Drive 下載 APK。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          OutlinedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await launchUrl(
+                Uri.parse(apkUrl),
+                mode: LaunchMode.externalApplication,
+              );
+            },
+            child: const Text('瀏覽器下載'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _downloadAndInstallApk(context, apkUrl);
+            },
+            child: const Text('重試'),
+          ),
+        ],
+      ),
+    );
   }
 }

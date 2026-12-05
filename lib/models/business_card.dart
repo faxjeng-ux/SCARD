@@ -10,6 +10,30 @@ class BusinessCard {
     '3. VPSW 永福崇瑋',
   ];
 
+  static const List<String> plantCodes = ['TWSW', 'VNSW', 'VPSW'];
+
+  static String extractPlantCode(String raw) {
+    final upper = raw.trim().toUpperCase();
+    if (upper.contains('TWSW')) return 'TWSW';
+    if (upper.contains('VNSW')) return 'VNSW';
+    if (upper.contains('VPSW')) return 'VPSW';
+    return '';
+  }
+
+  static String formatPlantLabel(String codeOrRaw) {
+    final code = extractPlantCode(codeOrRaw);
+    switch (code) {
+      case 'TWSW':
+        return 'TWSW｜台灣廠區';
+      case 'VNSW':
+        return 'VNSW｜越南崇瑋';
+      case 'VPSW':
+        return 'VPSW｜永福崇瑋';
+      default:
+        return codeOrRaw.trim();
+    }
+  }
+
   static const List<String> countryOptions = [
     '台灣 (TW)',
     '越南 (VN)',
@@ -31,7 +55,9 @@ class BusinessCard {
 
   final int? id;
   final String scope; // 'personal' | 'company'
-  final String groupName; // 廠區或部門標籤
+  final String plantCode; // 結構化廠區代碼：TWSW / VNSW / VPSW
+  final String department; // 部門欄位（獨立儲存）
+  final String groupName; // 相容舊版廠區/部門合併欄位
   final String country; // 區域/國別
   final List<String> tags; // 標籤列表
   final String ownerName; // 掃描／建立人員
@@ -45,6 +71,7 @@ class BusinessCard {
   final String website;
   final String address;
   final String notes;
+  final String auditLog; // 異動紀錄與離職交接歷程
   final String imagePath; // 正面名片圖片
   final String backImagePath; // 背面名片圖片
   final String avatarPath; // 聯絡人個人照
@@ -55,6 +82,8 @@ class BusinessCard {
   BusinessCard({
     this.id,
     this.scope = scopePersonal,
+    this.plantCode = '',
+    this.department = '',
     this.groupName = '',
     this.country = '',
     this.tags = const [],
@@ -69,6 +98,7 @@ class BusinessCard {
     this.website = '',
     this.address = '',
     this.notes = '',
+    this.auditLog = '',
     this.imagePath = '',
     this.backImagePath = '',
     this.avatarPath = '',
@@ -79,6 +109,65 @@ class BusinessCard {
         updatedAt = updatedAt ?? DateTime.now();
 
   bool get isCompany => scope == scopeCompany;
+
+  /// 安全抽取廠區代碼（優先使用結構化 plantCode，其次從 groupName 抽取）
+  String get plantBadge {
+    if (plantCode.trim().isNotEmpty) return plantCode.trim().toUpperCase();
+    final extracted = extractPlantCode(groupName);
+    if (extracted.isNotEmpty) return extracted;
+    final g = groupName.trim().replaceFirst(RegExp(r'^\d+\.\s*'), '');
+    return g.isEmpty ? '' : g.split(' ').first;
+  }
+
+  /// 統一格式顯示廠區（例如 "TWSW｜台灣廠區"）
+  String get plantDisplay {
+    final code = plantBadge;
+    if (code.isNotEmpty) return formatPlantLabel(code);
+    return groupName.trim();
+  }
+
+  /// 產生搜尋命中摘要（提示使用者關鍵字命中於哪個欄位）
+  String matchSnippet(String query) {
+    final tokens = query
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return '';
+
+    final fields = <(String, String)>[
+      ('公司', company),
+      ('職稱', title),
+      ('部門', department),
+      ('廠區', plantDisplay),
+      ('標籤', tags.join('、')),
+      ('備註', notes),
+      ('地址', address),
+      ('OCR原文', rawText.replaceAll('\n', ' ')),
+    ];
+
+    for (final token in tokens) {
+      final tLower = token.toLowerCase();
+      final tSimp = ChineseConverter.toSimplified(tLower);
+      final tTrad = ChineseConverter.toTraditional(tLower);
+      final tNoAcc = normalizeForSearch(tLower);
+
+      for (final (label, val) in fields) {
+        if (val.isEmpty) continue;
+        final vLower = val.toLowerCase();
+        final vNoAcc = normalizeForSearch(vLower);
+        if (vLower.contains(tLower) ||
+            vLower.contains(tSimp) ||
+            vLower.contains(tTrad) ||
+            vNoAcc.contains(tNoAcc)) {
+          final preview =
+              val.length > 36 ? '${val.substring(0, 36)}...' : val;
+          return '命中$label：$preview';
+        }
+      }
+    }
+    return '';
+  }
 
   /// 將越文聲調符號正規化為基本英文字母
   static String normalizeForSearch(String input) {
@@ -112,6 +201,9 @@ class BusinessCard {
       name,
       title,
       company,
+      plantCode,
+      plantDisplay,
+      department,
       groupName,
       country,
       tags.join(' '),
@@ -136,6 +228,8 @@ class BusinessCard {
   BusinessCard copyWith({
     int? id,
     String? scope,
+    String? plantCode,
+    String? department,
     String? groupName,
     String? country,
     List<String>? tags,
@@ -150,6 +244,7 @@ class BusinessCard {
     String? website,
     String? address,
     String? notes,
+    String? auditLog,
     String? imagePath,
     String? backImagePath,
     String? avatarPath,
@@ -160,6 +255,8 @@ class BusinessCard {
     return BusinessCard(
       id: id ?? this.id,
       scope: scope ?? this.scope,
+      plantCode: plantCode ?? this.plantCode,
+      department: department ?? this.department,
       groupName: groupName ?? this.groupName,
       country: country ?? this.country,
       tags: tags ?? this.tags,
@@ -174,6 +271,7 @@ class BusinessCard {
       website: website ?? this.website,
       address: address ?? this.address,
       notes: notes ?? this.notes,
+      auditLog: auditLog ?? this.auditLog,
       imagePath: imagePath ?? this.imagePath,
       backImagePath: backImagePath ?? this.backImagePath,
       avatarPath: avatarPath ?? this.avatarPath,
@@ -184,10 +282,15 @@ class BusinessCard {
   }
 
   Map<String, dynamic> toMap() {
+    final effectivePlant = plantBadge;
     return {
       if (id != null) 'id': id,
       'scope': scope,
-      'group_name': groupName,
+      'plant_code': effectivePlant,
+      'department': department,
+      'group_name': groupName.isNotEmpty
+          ? groupName
+          : (effectivePlant.isNotEmpty ? formatPlantLabel(effectivePlant) : ''),
       'country': country,
       'tags': tags.join(','),
       'owner_name': ownerName,
@@ -201,6 +304,7 @@ class BusinessCard {
       'website': website,
       'address': address,
       'notes': notes,
+      'audit_log': auditLog,
       'image_path': imagePath,
       'back_image_path': backImagePath,
       'avatar_path': avatarPath,
@@ -218,11 +322,17 @@ class BusinessCard {
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
+    final rawGroup = (map['group_name'] ?? '') as String;
+    final rawPlant = (map['plant_code'] ?? '') as String;
+    final resolvedPlant =
+        rawPlant.trim().isNotEmpty ? rawPlant.trim() : extractPlantCode(rawGroup);
 
     return BusinessCard(
       id: map['id'] as int?,
       scope: (map['scope'] ?? scopePersonal) as String,
-      groupName: (map['group_name'] ?? '') as String,
+      plantCode: resolvedPlant,
+      department: (map['department'] ?? '') as String,
+      groupName: rawGroup,
       country: (map['country'] ?? '') as String,
       tags: tagList,
       ownerName: (map['owner_name'] ?? '') as String,
@@ -236,6 +346,7 @@ class BusinessCard {
       website: (map['website'] ?? '') as String,
       address: (map['address'] ?? '') as String,
       notes: (map['notes'] ?? '') as String,
+      auditLog: (map['audit_log'] ?? '') as String,
       imagePath: (map['image_path'] ?? '') as String,
       backImagePath: (map['back_image_path'] ?? '') as String,
       avatarPath: (map['avatar_path'] ?? '') as String,
@@ -247,26 +358,47 @@ class BusinessCard {
     );
   }
 
-  String toVCard() {
+  String toVCard({
+    bool includeMobile = true,
+    bool includePhone = true,
+    bool includeEmail = true,
+    bool includePlantDept = true,
+    bool includeNotes = true,
+  }) {
     final buffer = StringBuffer();
     buffer.writeln('BEGIN:VCARD');
     buffer.writeln('VERSION:3.0');
     buffer.writeln('FN:${_escapeVCard(name)}');
     buffer.writeln('N:${_escapeVCard(name)};;;;');
     if (company.isNotEmpty) buffer.writeln('ORG:${_escapeVCard(company)}');
-    if (title.isNotEmpty) buffer.writeln('TITLE:${_escapeVCard(title)}');
-    if (mobile.isNotEmpty) buffer.writeln('TEL;TYPE=CELL:$mobile');
-    if (phone.isNotEmpty) buffer.writeln('TEL;TYPE=WORK,VOICE:$phone');
+    final fullTitle = [
+      if (includePlantDept && department.isNotEmpty) department,
+      if (title.isNotEmpty) title,
+    ].join(' · ');
+    if (fullTitle.isNotEmpty) buffer.writeln('TITLE:${_escapeVCard(fullTitle)}');
+    if (includeMobile && mobile.isNotEmpty) {
+      buffer.writeln('TEL;TYPE=CELL:$mobile');
+    }
+    if (includePhone && phone.isNotEmpty) {
+      buffer.writeln('TEL;TYPE=WORK,VOICE:$phone');
+    }
     if (fax.isNotEmpty) buffer.writeln('TEL;TYPE=WORK,FAX:$fax');
-    if (email.isNotEmpty) buffer.writeln('EMAIL;TYPE=WORK:$email');
+    if (includeEmail && email.isNotEmpty) {
+      buffer.writeln('EMAIL;TYPE=WORK:$email');
+    }
     if (website.isNotEmpty) buffer.writeln('URL:$website');
     if (address.isNotEmpty) {
       buffer.writeln('ADR;TYPE=WORK:;;${_escapeVCard(address)};;;;');
     }
-    if (notes.isNotEmpty) buffer.writeln('NOTE:${_escapeVCard(notes)}');
+    if (includeNotes && notes.isNotEmpty) {
+      buffer.writeln('NOTE:${_escapeVCard(notes)}');
+    }
 
     final cats = <String>[isCompany ? 'COMPANY' : 'PERSONAL'];
-    if (groupName.isNotEmpty) cats.add(_escapeVCard(groupName));
+    if (includePlantDept && plantBadge.isNotEmpty) cats.add(plantBadge);
+    if (includePlantDept && department.isNotEmpty) {
+      cats.add(_escapeVCard(department));
+    }
     if (country.isNotEmpty) cats.add(_escapeVCard(country));
     for (final t in tags) {
       cats.add(_escapeVCard(t));
@@ -276,21 +408,29 @@ class BusinessCard {
     return buffer.toString();
   }
 
-  String toLineShareText() {
+  String toLineShareText({
+    bool includeMobile = true,
+    bool includePhone = true,
+    bool includeEmail = true,
+    bool includePlantDept = true,
+    bool includeNotes = true,
+  }) {
     final scopeLabel = isCompany
-        ? (groupName.isNotEmpty ? 'SWICO 公司共用 ($groupName)' : 'SWICO 公司共用')
+        ? (plantDisplay.isNotEmpty ? 'SWICO 公司共用 ($plantDisplay)' : 'SWICO 公司共用')
         : '個人名片';
     final lines = <String>[];
     lines.add('【$scopeLabel】${name.isEmpty ? '未命名聯絡人' : name}');
     if (company.isNotEmpty) lines.add('公司：$company');
+    if (includePlantDept && department.isNotEmpty) lines.add('部門：$department');
     if (title.isNotEmpty) lines.add('職稱：$title');
     if (country.isNotEmpty) lines.add('區域：$country');
-    if (mobile.isNotEmpty) lines.add('手機：$mobile');
-    if (phone.isNotEmpty) lines.add('電話：$phone');
+    if (includeMobile && mobile.isNotEmpty) lines.add('手機：$mobile');
+    if (includePhone && phone.isNotEmpty) lines.add('電話：$phone');
     if (fax.isNotEmpty) lines.add('傳真：$fax');
-    if (email.isNotEmpty) lines.add('Email：$email');
+    if (includeEmail && email.isNotEmpty) lines.add('Email：$email');
     if (website.isNotEmpty) lines.add('網站：$website');
     if (address.isNotEmpty) lines.add('地址：$address');
+    if (includeNotes && notes.isNotEmpty) lines.add('備註：$notes');
     if (tags.isNotEmpty) lines.add('標籤：${tags.join('、')}');
     if (ownerName.isNotEmpty) lines.add('建立者：$ownerName');
     return lines.join('\n');

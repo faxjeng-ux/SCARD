@@ -21,12 +21,14 @@ class DatabaseService {
 
     return openDatabase(
       path,
-      version: 5,
+      version: 6,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE cards (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             scope TEXT NOT NULL DEFAULT 'personal',
+            plant_code TEXT NOT NULL DEFAULT '',
+            department TEXT NOT NULL DEFAULT '',
             group_name TEXT DEFAULT '',
             country TEXT DEFAULT '',
             tags TEXT DEFAULT '',
@@ -41,6 +43,7 @@ class DatabaseService {
             website TEXT,
             address TEXT,
             notes TEXT,
+            audit_log TEXT DEFAULT '',
             image_path TEXT,
             back_image_path TEXT DEFAULT '',
             avatar_path TEXT DEFAULT '',
@@ -82,13 +85,28 @@ class DatabaseService {
             "ALTER TABLE cards ADD COLUMN avatar_path TEXT DEFAULT ''",
           );
         }
-        // v5: 使用修正後的繁簡 Map 重新建立所有既有資料的全文索引
+        if (oldVersion < 6) {
+          await db.execute(
+            "ALTER TABLE cards ADD COLUMN plant_code TEXT NOT NULL DEFAULT ''",
+          );
+          await db.execute(
+            "ALTER TABLE cards ADD COLUMN department TEXT NOT NULL DEFAULT ''",
+          );
+          await db.execute(
+            "ALTER TABLE cards ADD COLUMN audit_log TEXT DEFAULT ''",
+          );
+        }
+
+        // 重建結構化廠區代碼與全文索引
         final rows = await db.query('cards');
         for (final row in rows) {
           final card = BusinessCard.fromMap(row);
           await db.update(
             'cards',
-            {'search_index': card.buildSearchIndex()},
+            {
+              'plant_code': card.plantBadge,
+              'search_index': card.buildSearchIndex(),
+            },
             where: 'id = ?',
             whereArgs: [card.id],
           );
@@ -130,10 +148,46 @@ class DatabaseService {
     return db.delete('cards', where: 'id = ?', whereArgs: [id]);
   }
 
+  /// 離職交接：將指定人員名下所有公司共用名片批次移交給接任人員並寫入異動紀錄
+  Future<int> reassignOwnerCards({
+    required String fromOwner,
+    required String toOwner,
+    required String operatorName,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'cards',
+      where: 'scope = ? AND owner_name = ?',
+      whereArgs: [BusinessCard.scopeCompany, fromOwner],
+    );
+    if (rows.isEmpty) return 0;
+
+    final now = DateTime.now();
+    final ts =
+        '${now.month.toString().padLeft(2, '0')}/${now.day.toString().padLeft(2, '0')} '
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+
+    int updated = 0;
+    for (final row in rows) {
+      final card = BusinessCard.fromMap(row);
+      final logLine = '[$ts $operatorName] 交接移轉：$fromOwner → $toOwner';
+      final nextLog =
+          card.auditLog.isEmpty ? logLine : '$logLine\n${card.auditLog}';
+      await updateCard(
+        card.copyWith(ownerName: toOwner, auditLog: nextLog),
+      );
+      updated++;
+    }
+    return updated;
+  }
+
   Future<List<BusinessCard>> getAllCards({
     String query = '',
     String scopeFilter = 'all',
     String countryFilter = 'all',
+    String plantFilter = 'all',
+    int? limit,
+    int? offset,
   }) async {
     final db = await database;
     final trimmed = query.trim();
@@ -152,15 +206,27 @@ class DatabaseService {
       whereArgs.add(countryFilter);
     }
 
+    if (plantFilter != 'all' && plantFilter.isNotEmpty) {
+      whereClauses.add('(plant_code = ? OR group_name LIKE ?)');
+      whereArgs.addAll([plantFilter, '%$plantFilter%']);
+    }
+
+    // 多關鍵字空白切分 AND 搜尋，每個關鍵字各自相容繁簡與去聲調越文
     if (trimmed.isNotEmpty) {
-      final lower = trimmed.toLowerCase();
-      final simp = ChineseConverter.toSimplified(lower);
-      final trad = ChineseConverter.toTraditional(lower);
-      final noAccent = BusinessCard.normalizeForSearch(lower);
-      whereClauses.add(
-        '(search_index LIKE ? OR search_index LIKE ? OR search_index LIKE ? OR search_index LIKE ?)',
-      );
-      whereArgs.addAll(['%$lower%', '%$simp%', '%$trad%', '%$noAccent%']);
+      final tokens = trimmed
+          .split(RegExp(r'\s+'))
+          .where((t) => t.isNotEmpty)
+          .toList();
+      for (final token in tokens) {
+        final lower = token.toLowerCase();
+        final simp = ChineseConverter.toSimplified(lower);
+        final trad = ChineseConverter.toTraditional(lower);
+        final noAccent = BusinessCard.normalizeForSearch(lower);
+        whereClauses.add(
+          '(search_index LIKE ? OR search_index LIKE ? OR search_index LIKE ? OR search_index LIKE ?)',
+        );
+        whereArgs.addAll(['%$lower%', '%$simp%', '%$trad%', '%$noAccent%']);
+      }
     }
 
     final rows = await db.query(
@@ -168,6 +234,8 @@ class DatabaseService {
       where: whereClauses.isEmpty ? null : whereClauses.join(' AND '),
       whereArgs: whereArgs.isEmpty ? null : whereArgs,
       orderBy: 'updated_at DESC',
+      limit: limit,
+      offset: offset,
     );
     return rows.map(BusinessCard.fromMap).toList();
   }

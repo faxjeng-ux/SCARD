@@ -25,6 +25,13 @@ class _MyQrScreenState extends State<MyQrScreen> {
   final GlobalKey _templateKey = GlobalKey();
   bool _useTemplateMode = true;
 
+  // P2：選擇性分享欄位
+  bool _includeMobile = true;
+  bool _includePhone = true;
+  bool _includeEmail = true;
+  bool _includePlantDept = true;
+  bool _includeNotes = false;
+
   bool get _isPersonal => widget.customCard == null;
 
   Future<void> _uploadMyCardPhoto({required bool fromCamera}) async {
@@ -75,7 +82,10 @@ class _MyQrScreenState extends State<MyQrScreen> {
     }
   }
 
-  Future<void> _exportTemplateImage(BusinessCard card) async {
+  Future<void> _exportTemplateImage(
+    BusinessCard card,
+    String previewText,
+  ) async {
     try {
       final boundary = _templateKey.currentContext?.findRenderObject()
           as RenderRepaintBoundary?;
@@ -90,7 +100,7 @@ class _MyQrScreenState extends State<MyQrScreen> {
 
       await Share.shareXFiles(
         [XFile(out.path, mimeType: 'image/png')],
-        text: card.toLineShareText(),
+        text: previewText,
         subject: '${card.name} 的 SWICO 數位名片',
       );
     } catch (e) {
@@ -101,11 +111,93 @@ class _MyQrScreenState extends State<MyQrScreen> {
     }
   }
 
+  Future<void> _exportFilteredVCard(
+    BusinessCard card,
+    String vcardContent,
+  ) async {
+    final tempDir = await getTemporaryDirectory();
+    final safeName = (card.name.isEmpty ? 'swico_contact' : card.name)
+        .replaceAll(RegExp(r'[^\w\u4e00-\u9fff\-]+'), '_');
+    final file = File(p.join(tempDir.path, '$safeName.vcf'));
+    await file.writeAsString(vcardContent);
+    await Share.shareXFiles(
+      [XFile(file.path, mimeType: 'text/vcard')],
+      text: 'SWICO 名片檔：${card.name}',
+    );
+  }
+
+  void _openFullScreenQr(BusinessCard card, String vcardData) {
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.white,
+        child: SafeArea(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text(
+                '請掃描匯入 S-CARD / 手機通訊錄',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF0D2B4E),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                card.name.isEmpty ? 'SWICO 同仁' : card.name,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.black,
+                ),
+              ),
+              const SizedBox(height: 20),
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Colors.grey.shade300),
+                ),
+                child: QrImageView(
+                  data: vcardData,
+                  version: QrVersions.auto,
+                  size: 280,
+                  backgroundColor: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx),
+                icon: const Icon(Icons.close),
+                label: const Text('關閉全螢幕'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final card =
         widget.customCard ?? SecurityService.instance.buildMyPersonalCard();
-    final vcardData = card.toVCard();
+    final vcardData = card.toVCard(
+      includeMobile: _includeMobile,
+      includePhone: _includePhone,
+      includeEmail: _includeEmail,
+      includePlantDept: _includePlantDept,
+      includeNotes: _includeNotes,
+    );
+    final previewText = card.toLineShareText(
+      includeMobile: _includeMobile,
+      includePhone: _includePhone,
+      includeEmail: _includeEmail,
+      includePlantDept: _includePlantDept,
+      includeNotes: _includeNotes,
+    );
     final hasUploadedImg =
         card.imagePath.isNotEmpty && File(card.imagePath).existsSync();
 
@@ -113,6 +205,11 @@ class _MyQrScreenState extends State<MyQrScreen> {
       appBar: AppBar(
         title: Text(_isPersonal ? '我的 SWICO 名片' : '名片 QR Code'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.fullscreen),
+            tooltip: '全螢幕顯示 QR',
+            onPressed: () => _openFullScreenQr(card, vcardData),
+          ),
           if (_isPersonal)
             IconButton(
               icon: const Icon(Icons.edit_outlined),
@@ -130,6 +227,7 @@ class _MyQrScreenState extends State<MyQrScreen> {
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (_isPersonal) ...[
               SizedBox(
@@ -199,15 +297,19 @@ class _MyQrScreenState extends State<MyQrScreen> {
                                 ),
                               ),
                             const SizedBox(height: 8),
-                            if (card.groupName.isNotEmpty)
+                            if (_includePlantDept && card.plantDisplay.isNotEmpty)
                               Text(
-                                card.groupName,
+                                [
+                                  card.plantDisplay,
+                                  if (card.department.isNotEmpty)
+                                    card.department,
+                                ].join(' · '),
                                 style: const TextStyle(
                                   color: Colors.white70,
                                   fontSize: 12,
                                 ),
                               ),
-                            if (card.mobile.isNotEmpty)
+                            if (_includeMobile && card.mobile.isNotEmpty)
                               Text(
                                 card.mobile,
                                 style: const TextStyle(
@@ -215,7 +317,7 @@ class _MyQrScreenState extends State<MyQrScreen> {
                                   fontSize: 12.5,
                                 ),
                               ),
-                            if (card.email.isNotEmpty)
+                            if (_includeEmail && card.email.isNotEmpty)
                               Text(
                                 card.email,
                                 style: const TextStyle(
@@ -227,17 +329,20 @@ class _MyQrScreenState extends State<MyQrScreen> {
                         ),
                       ),
                       const SizedBox(width: 12),
-                      Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: QrImageView(
-                          data: vcardData,
-                          version: QrVersions.auto,
-                          size: 108,
-                          backgroundColor: Colors.white,
+                      GestureDetector(
+                        onTap: () => _openFullScreenQr(card, vcardData),
+                        child: Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: QrImageView(
+                            data: vcardData,
+                            version: QrVersions.auto,
+                            size: 112,
+                            backgroundColor: Colors.white,
+                          ),
                         ),
                       ),
                     ],
@@ -288,8 +393,87 @@ class _MyQrScreenState extends State<MyQrScreen> {
                 ],
               ),
             ],
-            const SizedBox(height: 20),
-            if (_useTemplateMode || !_isPersonal)
+            const SizedBox(height: 16),
+            const Text(
+              '選擇分享欄位（隱私可控）',
+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                FilterChip(
+                  label: const Text('手機'),
+                  selected: _includeMobile,
+                  onSelected: (v) => setState(() => _includeMobile = v),
+                ),
+                FilterChip(
+                  label: const Text('公司電話'),
+                  selected: _includePhone,
+                  onSelected: (v) => setState(() => _includePhone = v),
+                ),
+                FilterChip(
+                  label: const Text('Email'),
+                  selected: _includeEmail,
+                  onSelected: (v) => setState(() => _includeEmail = v),
+                ),
+                FilterChip(
+                  label: const Text('廠區/部門'),
+                  selected: _includePlantDept,
+                  onSelected: (v) => setState(() => _includePlantDept = v),
+                ),
+                FilterChip(
+                  label: const Text('備註'),
+                  selected: _includeNotes,
+                  onSelected: (v) => setState(() => _includeNotes = v),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text(
+                '▶ 分享前內容預覽',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+              ),
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade100,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: SelectableText(
+                    previewText,
+                    style: const TextStyle(fontSize: 12.5, height: 1.45),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _openFullScreenQr(card, vcardData),
+                    icon: const Icon(Icons.qr_code_2),
+                    label: const Text('全螢幕 QR'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => _exportFilteredVCard(card, vcardData),
+                    icon: const Icon(Icons.share_outlined),
+                    label: const Text('傳送 .vcf'),
+                  ),
+                ),
+              ],
+            ),
+            if (_useTemplateMode || !_isPersonal) ...[
+              const SizedBox(height: 10),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
@@ -297,20 +481,12 @@ class _MyQrScreenState extends State<MyQrScreen> {
                     backgroundColor: const Color(0xFFF59E0B),
                     foregroundColor: const Color(0xFF0D2B4E),
                   ),
-                  onPressed: () => _exportTemplateImage(card),
+                  onPressed: () => _exportTemplateImage(card, previewText),
                   icon: const Icon(Icons.image_outlined),
                   label: const Text('匯出數位名片圖 (.png) 傳送至 LINE'),
                 ),
               ),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: () => VCardService.exportAndShare(card),
-                icon: const Icon(Icons.share_outlined),
-                label: const Text('傳送 .vcf 聯絡人檔案至 LINE'),
-              ),
-            ),
+            ],
           ],
         ),
       ),

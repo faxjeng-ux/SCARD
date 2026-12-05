@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -7,7 +9,21 @@ import '../models/business_card.dart';
 import 'database_service.dart';
 import 'security_service.dart';
 
+class BackupRestoreResult {
+  final int restored;
+  final int skipped;
+  final int imageErrors;
+
+  const BackupRestoreResult({
+    required this.restored,
+    required this.skipped,
+    required this.imageErrors,
+  });
+}
+
 class BackupService {
+  static const String _formatV3 = 'SCARD_BACKUP_V3';
+
   static Future<Directory> _backupDir() async {
     final appDir = await getApplicationDocumentsDirectory();
     final dir = Directory(p.join(appDir.path, 'backups'));
@@ -37,10 +53,22 @@ class BackupService {
     return file;
   }
 
-  /// 建立完整 JSON 備份檔（含名片資料與 Base64 圖片，支援跨 Android/iOS 還原）
+  /// 讀取檔案是否為加密保護的備份檔
+  static Future<bool> isEncryptedFile(File file) async {
+    try {
+      final raw = await file.readAsString(encoding: utf8);
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      return data['format'] == _formatV3 && (data['encrypted'] == true);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 建立完整加密壓縮備份檔（打包正面、背面、頭像三種圖片，支援跨 Android/iOS 還原）
   static Future<File> createBackupFile({
     bool includeImages = true,
     String prefix = 'manual',
+    String? password,
   }) async {
     final cards = await DatabaseService.instance.getAllCards();
     final exportedList = <Map<String, dynamic>>[];
@@ -48,23 +76,44 @@ class BackupService {
     for (final card in cards) {
       final map = card.toMap();
       map.remove('id');
-      if (includeImages &&
-          card.imagePath.isNotEmpty &&
-          await File(card.imagePath).exists()) {
-        try {
-          final bytes = await File(card.imagePath).readAsBytes();
-          map['image_base64'] = base64Encode(bytes);
-        } catch (_) {}
+      if (includeImages) {
+        final frontB64 = await _encodeFileIfExists(card.imagePath);
+        if (frontB64 != null) map['image_base64'] = frontB64;
+
+        final backB64 = await _encodeFileIfExists(card.backImagePath);
+        if (backB64 != null) map['back_image_base64'] = backB64;
+
+        final avatarB64 = await _encodeFileIfExists(card.avatarPath);
+        if (avatarB64 != null) map['avatar_base64'] = avatarB64;
       }
       exportedList.add(map);
     }
 
-    final payload = {
+    final innerPayload = {
       'app': 'S-CARD',
-      'version': 2,
+      'version': 3,
       'exported_at': DateTime.now().toIso8601String(),
       'count': exportedList.length,
       'cards': exportedList,
+    };
+
+    final innerBytes = utf8.encode(jsonEncode(innerPayload));
+    final compressed = gzip.encode(innerBytes);
+    final checksum = _fnv1a64Hex(innerBytes);
+
+    final pwd = (password ?? '').trim();
+    final isEncrypted = pwd.isNotEmpty;
+    final salt = isEncrypted ? _randomSalt(16) : Uint8List(0);
+    final finalBytes = isEncrypted
+        ? _xorKeystream(Uint8List.fromList(compressed), pwd, salt)
+        : compressed;
+
+    final envelope = {
+      'format': _formatV3,
+      'encrypted': isEncrypted,
+      'salt': isEncrypted ? base64Encode(salt) : '',
+      'checksum': checksum,
+      'payload': base64Encode(finalBytes),
     };
 
     final dir = await _backupDir();
@@ -72,18 +121,22 @@ class BackupService {
     final tag =
         '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_'
         '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
-    final file = File(p.join(dir.path, 'scard_${prefix}_$tag.json'));
-    await file.writeAsString(jsonEncode(payload), encoding: utf8);
+    final file = File(p.join(dir.path, 'scard_${prefix}_$tag.scard'));
+    await file.writeAsString(jsonEncode(envelope), encoding: utf8);
     return file;
   }
 
-  /// 分享備份檔至 LINE / 雲端硬碟 / iCloud / NAS
-  static Future<void> exportAndShareBackup() async {
-    final file = await createBackupFile(includeImages: true, prefix: 'export');
+  /// 分享加密備份檔至 LINE / 雲端硬碟 / iCloud / NAS
+  static Future<void> exportAndShareBackup({String? password}) async {
+    final file = await createBackupFile(
+      includeImages: true,
+      prefix: 'export',
+      password: password,
+    );
     await SecurityService.instance.markBackupCompleted();
     await Share.shareXFiles(
-      [XFile(file.path, mimeType: 'application/json')],
-      text: 'S-CARD 崇瑋名片庫完整備份檔（可於 App 設定中還原）',
+      [XFile(file.path, mimeType: 'application/octet-stream')],
+      text: 'S-CARD 崇瑋名片庫完整備份檔（含正反面與頭像，可於 App 設定中跨機還原）',
       subject: 'S-CARD 企業名片備份檔',
     );
   }
@@ -94,18 +147,59 @@ class BackupService {
     final files = dir
         .listSync()
         .whereType<File>()
-        .where((f) => f.path.endsWith('.json'))
+        .where((f) => f.path.endsWith('.scard') || f.path.endsWith('.json'))
         .toList();
     files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
     return files;
   }
 
-  /// 從 JSON 備份檔還原名片與圖片至本機資料庫（自動略過重複）
-  static Future<({int restored, int skipped})> restoreFromFile(File file) async {
+  /// 從 .scard 或舊版 .json 備份檔還原名片與三種圖片至本機資料庫
+  static Future<BackupRestoreResult> restoreFromFile(
+    File file, {
+    String? password,
+  }) async {
     final content = await file.readAsString(encoding: utf8);
-    final data = jsonDecode(content) as Map<String, dynamic>;
-    final rawCards = (data['cards'] as List<dynamic>?) ?? [];
+    final root = jsonDecode(content) as Map<String, dynamic>;
 
+    Map<String, dynamic> data;
+    if (root['format'] == _formatV3) {
+      final isEncrypted = root['encrypted'] == true;
+      final expectedChecksum = (root['checksum'] ?? '') as String;
+      final payloadB64 = (root['payload'] ?? '') as String;
+      if (payloadB64.isEmpty) {
+        throw const FormatException('備份檔內容為空或已損毀');
+      }
+      var bytes = Uint8List.fromList(base64Decode(payloadB64));
+      if (isEncrypted) {
+        final pwd = (password ?? '').trim();
+        if (pwd.isEmpty) {
+          throw const FormatException('此備份檔受密碼保護，請輸入還原密碼');
+        }
+        final salt = Uint8List.fromList(
+          base64Decode((root['salt'] ?? '') as String),
+        );
+        bytes = _xorKeystream(bytes, pwd, salt);
+      }
+      List<int> decompressed;
+      try {
+        decompressed = gzip.decode(bytes);
+      } catch (_) {
+        throw FormatException(
+          isEncrypted ? '備份密碼錯誤或檔案已損毀' : '備份檔案已損毀（解壓失敗）',
+        );
+      }
+      if (expectedChecksum.isNotEmpty &&
+          _fnv1a64Hex(decompressed) != expectedChecksum) {
+        throw FormatException(
+          isEncrypted ? '備份密碼錯誤或校驗碼不符' : '備份檔案校驗碼不符，可能已損毀',
+        );
+      }
+      data = jsonDecode(utf8.decode(decompressed)) as Map<String, dynamic>;
+    } else {
+      data = root;
+    }
+
+    final rawCards = (data['cards'] as List<dynamic>?) ?? [];
     final appDir = await getApplicationDocumentsDirectory();
     final cardsDir = Directory(p.join(appDir.path, 'cards'));
     if (!await cardsDir.exists()) {
@@ -114,27 +208,29 @@ class BackupService {
 
     int restored = 0;
     int skipped = 0;
+    int imageErrors = 0;
 
     for (final item in rawCards) {
       final map = Map<String, dynamic>.from(item as Map);
-      final imgBase64 = map.remove('image_base64') as String?;
-      String restoredImgPath = '';
+      final frontB64 = map.remove('image_base64') as String?;
+      final backB64 = map.remove('back_image_base64') as String?;
+      final avatarB64 = map.remove('avatar_base64') as String?;
 
-      if (imgBase64 != null && imgBase64.isNotEmpty) {
-        try {
-          final bytes = base64Decode(imgBase64);
-          final outPath = p.join(
-            cardsDir.path,
-            'restored_${DateTime.now().microsecondsSinceEpoch}.jpg',
-          );
-          await File(outPath).writeAsBytes(bytes);
-          restoredImgPath = outPath;
-        } catch (_) {}
-      }
+      // 先清除舊機絕對路徑，避免換機後指向不存在的檔案
+      final frontRes = await _restoreImage(cardsDir.path, 'front', frontB64);
+      final backRes = await _restoreImage(cardsDir.path, 'back', backB64);
+      final avatarRes = await _restoreImage(cardsDir.path, 'avatar', avatarB64);
+
+      if (frontRes.error) imageErrors++;
+      if (backRes.error) imageErrors++;
+      if (avatarRes.error) imageErrors++;
 
       final card = BusinessCard.fromMap(map).copyWith(
-        imagePath: restoredImgPath,
+        imagePath: frontRes.path,
+        backImagePath: backRes.path,
+        avatarPath: avatarRes.path,
       );
+
       final ok = await DatabaseService.instance.insertIfNotDuplicate(card);
       if (ok) {
         restored++;
@@ -143,7 +239,82 @@ class BackupService {
       }
     }
 
-    return (restored: restored, skipped: skipped);
+    return BackupRestoreResult(
+      restored: restored,
+      skipped: skipped,
+      imageErrors: imageErrors,
+    );
+  }
+
+  static Future<String?> _encodeFileIfExists(String path) async {
+    if (path.isEmpty) return null;
+    final file = File(path);
+    if (!await file.exists()) return null;
+    try {
+      final bytes = await file.readAsBytes();
+      return base64Encode(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<({String path, bool error})> _restoreImage(
+    String cardsDirPath,
+    String kind,
+    String? b64,
+  ) async {
+    if (b64 == null || b64.isEmpty) return (path: '', error: false);
+    try {
+      final bytes = base64Decode(b64);
+      final outPath = p.join(
+        cardsDirPath,
+        'restored_${kind}_${DateTime.now().microsecondsSinceEpoch}.jpg',
+      );
+      final outFile = File(outPath);
+      await outFile.writeAsBytes(bytes, flush: true);
+      if (!await outFile.exists()) return (path: '', error: true);
+      return (path: outPath, error: false);
+    } catch (_) {
+      return (path: '', error: true);
+    }
+  }
+
+  static Uint8List _randomSalt(int length) {
+    final rng = Random.secure();
+    return Uint8List.fromList(List<int>.generate(length, (_) => rng.nextInt(256)));
+  }
+
+  static Uint8List _xorKeystream(
+    Uint8List input,
+    String password,
+    Uint8List salt,
+  ) {
+    final keyBytes = utf8.encode(password);
+    final out = Uint8List(input.length);
+    var state = 0x9E3779B9;
+    for (final b in salt) {
+      state = ((state * 31) ^ b) & 0x7FFFFFFF;
+    }
+    for (final b in keyBytes) {
+      state = ((state * 131) ^ b) & 0x7FFFFFFF;
+    }
+    for (int i = 0; i < input.length; i++) {
+      state = ((state * 1103515245 + 12345) & 0x7FFFFFFF);
+      final k = keyBytes[i % keyBytes.length] ^
+          (salt.isEmpty ? 0 : salt[i % salt.length]) ^
+          ((state >> 16) & 0xFF);
+      out[i] = input[i] ^ k;
+    }
+    return out;
+  }
+
+  static String _fnv1a64Hex(List<int> bytes) {
+    var hash = 0x811c9dc5;
+    for (final b in bytes) {
+      hash ^= b;
+      hash = (hash * 0x01000193) & 0xFFFFFFFF;
+    }
+    return hash.toRadixString(16).padLeft(8, '0');
   }
 
   static Future<void> _pruneOldBackups({int keepLatest = 5}) async {

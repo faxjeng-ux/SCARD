@@ -23,6 +23,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _emailCtrl;
   late final TextEditingController _updateUrlCtrl;
   late final TextEditingController _ollamaCtrl;
+  late final TextEditingController _syncCtrl;
+  late String _selectedRole;
   late String _selectedPlant;
   late String _selectedTemplate;
   late bool _lockEnabled;
@@ -41,6 +43,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _emailCtrl = TextEditingController(text: _security.employeeEmail);
     _updateUrlCtrl = TextEditingController(text: _security.updateManifestUrl);
     _ollamaCtrl = TextEditingController(text: _security.ollamaEndpoint);
+    _syncCtrl = TextEditingController(text: _security.syncEndpoint);
+    _selectedRole = _security.role;
     _selectedPlant = BusinessCard.swicoPlants.contains(_security.employeePlant)
         ? _security.employeePlant
         : BusinessCard.swicoPlants.first;
@@ -69,6 +73,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _emailCtrl.dispose();
     _updateUrlCtrl.dispose();
     _ollamaCtrl.dispose();
+    _syncCtrl.dispose();
     super.dispose();
   }
 
@@ -88,10 +93,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       email: email,
       plant: _selectedPlant,
       themeTemplate: _selectedTemplate,
+      role: _selectedRole,
       lockEnabled: _lockEnabled,
       backupIntervalDays: _backupIntervalDays,
       updateManifestUrl: _updateUrlCtrl.text,
       ollamaEndpoint: _ollamaCtrl.text,
+      syncEndpoint: _syncCtrl.text,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -101,10 +108,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (Navigator.canPop(context)) Navigator.pop(context, true);
   }
 
+  Future<String?> _askBackupPassword({required bool isRestore}) async {
+    final ctrl = TextEditingController();
+    final res = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(isRestore ? '輸入備份還原密碼' : '設定備份保護密碼（選填）'),
+        content: TextField(
+          controller: ctrl,
+          obscureText: true,
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: isRestore ? '請輸入匯出時設定的密碼' : '留空則僅壓縮不加密',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: Text(isRestore ? '解密還原' : '建立備份'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    return res;
+  }
+
   Future<void> _backupNow() async {
+    final pwd = await _askBackupPassword(isRestore: false);
+    if (pwd == null) return;
     setState(() => _busyBackup = true);
     try {
-      await BackupService.exportAndShareBackup();
+      await BackupService.exportAndShareBackup(password: pwd);
       await _loadInfo();
     } catch (e) {
       if (!mounted) return;
@@ -118,12 +157,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _restoreFromFilePicker() async {
     try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['json'],
-      );
+      final result = await FilePicker.platform.pickFiles(type: FileType.any);
       if (result == null || result.files.single.path == null) return;
-      await _restoreFile(File(result.files.single.path!));
+      final path = result.files.single.path!;
+      final lower = path.toLowerCase();
+      if (!lower.endsWith('.scard') && !lower.endsWith('.json')) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('請選擇 .scard 或 .json 備份檔')),
+        );
+        return;
+      }
+      await _restoreFile(File(path));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -133,19 +178,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _restoreFile(File file) async {
+    String? pwd;
+    if (await BackupService.isEncryptedFile(file)) {
+      if (!mounted) return;
+      pwd = await _askBackupPassword(isRestore: true);
+      if (pwd == null) return;
+    }
     setState(() => _busyBackup = true);
     try {
-      final res = await BackupService.restoreFromFile(file);
+      final res = await BackupService.restoreFromFile(file, password: pwd);
       if (!mounted) return;
+      final imgMsg = res.imageErrors > 0 ? '，圖片異常 ${res.imageErrors} 張' : '，正反面與頭像皆已還原';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('還原完成：新增 ${res.restored} 張名片（略過重複 ${res.skipped} 張）'),
+          content: Text('還原完成：新增 ${res.restored} 張、略過重複 ${res.skipped} 張$imgMsg'),
         ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('備份檔格式錯誤：$e')),
+        SnackBar(content: Text('還原失敗：$e')),
       );
     } finally {
       if (mounted) setState(() => _busyBackup = false);
@@ -359,6 +411,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
             controller: _ollamaCtrl,
             decoration: const InputDecoration(
               labelText: '工作站 Ollama 位址（例如 http://192.168.1.50:11434）',
+            ),
+          ),
+          const Divider(height: 24),
+          const Text(
+            '團隊權限與中央同步設定',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            value: _selectedRole,
+            decoration: const InputDecoration(labelText: '人員權限角色'),
+            items: const [
+              DropdownMenuItem(
+                value: SecurityService.roleMember,
+                child: Text('一般成員（掃描與共用檢視）'),
+              ),
+              DropdownMenuItem(
+                value: SecurityService.rolePlantLead,
+                child: Text('廠區主管（可執行離職交接移轉）'),
+              ),
+              DropdownMenuItem(
+                value: SecurityService.roleAdmin,
+                child: Text('系統管理員（全廠管理與更新設定）'),
+              ),
+            ],
+            onChanged: (v) {
+              if (v != null) setState(() => _selectedRole = v);
+            },
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _syncCtrl,
+            decoration: const InputDecoration(
+              labelText: '公司中央同步 API 位址（選填，預設使用加密封包協作）',
             ),
           ),
           const Divider(height: 24),

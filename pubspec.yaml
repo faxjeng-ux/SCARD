@@ -1,7 +1,7 @@
 name: s_card
-description: S-CARD v2.5 - SWICO On-Device 4-Language Business Card & Contact Security App (Android & iOS).
+description: S-CARD v2.7 - SWICO On-Device 4-Language Business Card & Contact Security App (Android & iOS).
 publish_to: 'none'
-version: 2.5.0+7
+version: 2.7.0+9
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

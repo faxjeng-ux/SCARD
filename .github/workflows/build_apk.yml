@@ -19,6 +19,16 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'pubspec.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -37,15 +47,64 @@ jobs:
             cp -r /tmp/src_bak/lib .
           fi
 
-      - name: Configure minSdk 23, compileSdk 36, MLKit Chinese, Permissions, and FLAG_SECURE
+      - name: Configure minSdk 23, compileSdk 36, MLKit Chinese, Permissions, Signing, and FLAG_SECURE
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           python3 -c 'import re, pathlib; [p.write_text(re.sub(r"(^\s*minSdk(?:Version)?\s*=?\s*)[^\s]+", r"\g<1>23", re.sub(r"(^\s*compileSdk(?:Version)?\s*=?\s*)[^\s]+", r"\g<1>36", p.read_text(), flags=re.M), flags=re.M)) for p in pathlib.Path("android/app").glob("build.gradle*")]'
           [ -f android/build.gradle.kts ] && printf '\nsubprojects {\n    if (name != "app") {\n        afterEvaluate {\n            extensions.findByType(com.android.build.gradle.BaseExtension::class.java)?.compileSdkVersion(36)\n        }\n    }\n}\n' >> android/build.gradle.kts || true
           [ -f android/build.gradle ] && printf '\nsubprojects {\n    if (it.name != "app") {\n        it.afterEvaluate { p -> if (p.hasProperty("android")) p.android.compileSdkVersion 36 }\n    }\n}\n' >> android/build.gradle || true
           [ -f android/app/build.gradle.kts ] && sed -i 's/buildTypes {/lint { checkReleaseBuilds = false; abortOnError = false }\n    buildTypes {/' android/app/build.gradle.kts || true
           [ -f android/app/build.gradle ] && sed -i 's/buildTypes {/lintOptions { checkReleaseBuilds false; abortOnError false }\n    buildTypes {/' android/app/build.gradle || true
-          [ -f android/app/build.gradle.kts ] && sed -i 's/signingConfig = signingConfigs.getByName("debug")/signingConfig = signingConfigs.getByName("debug")\n            isMinifyEnabled = false\n            isShrinkResources = false/' android/app/build.gradle.kts || true
-          [ -f android/app/build.gradle ] && sed -i 's/signingConfig signingConfigs.debug/signingConfig signingConfigs.debug\n            minifyEnabled false\n            shrinkResources false/' android/app/build.gradle || true
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "Using fixed SWICO Release Keystore from GitHub Secrets"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/swico-release.jks
+            cat <<EOF > android/key.properties
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=swico-release.jks
+          EOF
+            if [ -f android/app/build.gradle.kts ]; then
+              python3 - << 'PYEOF'
+          import pathlib
+          p = pathlib.Path("android/app/build.gradle.kts")
+          txt = p.read_text()
+          signing_block = """import java.util.Properties
+          val keystoreProperties = Properties()
+          val keystorePropertiesFile = rootProject.file("key.properties")
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(keystorePropertiesFile.inputStream())
+          }
+          """
+          txt = signing_block + txt
+          release_cfg = """signingConfigs {
+                  create("release") {
+                      keyAlias = keystoreProperties.getProperty("keyAlias")
+                      keyPassword = keystoreProperties.getProperty("keyPassword")
+                      storeFile = file(keystoreProperties.getProperty("storeFile"))
+                      storePassword = keystoreProperties.getProperty("storePassword")
+                  }
+              }
+              buildTypes {"""
+          txt = txt.replace("buildTypes {", release_cfg, 1)
+          txt = txt.replace(
+              'signingConfig = signingConfigs.getByName("debug")',
+              'signingConfig = signingConfigs.getByName("release")\n            isMinifyEnabled = false\n            isShrinkResources = false',
+          )
+          p.write_text(txt)
+          PYEOF
+            fi
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; falling back to debug signing (updates may require uninstalling previous APK)."
+            [ -f android/app/build.gradle.kts ] && sed -i 's/signingConfig = signingConfigs.getByName("debug")/signingConfig = signingConfigs.getByName("debug")\n            isMinifyEnabled = false\n            isShrinkResources = false/' android/app/build.gradle.kts || true
+            [ -f android/app/build.gradle ] && sed -i 's/signingConfig signingConfigs.debug/signingConfig signingConfigs.debug\n            minifyEnabled false\n            shrinkResources false/' android/app/build.gradle || true
+          fi
+
           [ -f android/app/build.gradle.kts ] && printf '\ndependencies {\n    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")\n}\n' >> android/app/build.gradle.kts || true
           [ -f android/app/build.gradle ] && printf '\ndependencies {\n    implementation "com.google.mlkit:text-recognition-chinese:16.0.1"\n}\n' >> android/app/build.gradle || true
           sed -i 's/android:label="s_card"/android:label="S-CARD"/g' android/app/src/main/AndroidManifest.xml
