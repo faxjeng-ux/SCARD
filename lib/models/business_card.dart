@@ -110,6 +110,27 @@ class BusinessCard {
 
   bool get isCompany => scope == scopeCompany;
 
+  /// 頭像文字優先序：2. 若含中文字元取中文最後 2 碼；3. 純英越文取首尾字首（無空白取前 2 碼大寫）
+  static String monogram(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return 'SW';
+    final cjkMatches = RegExp(r'[\u4e00-\u9fff]').allMatches(trimmed).map((m) => m.group(0)!).toList();
+    if (cjkMatches.isNotEmpty) {
+      if (cjkMatches.length >= 2) {
+        return '${cjkMatches[cjkMatches.length - 2]}${cjkMatches.last}';
+      }
+      return cjkMatches.first;
+    }
+    final parts = trimmed.split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+    if (parts.length >= 2) {
+      return (parts.first[0] + parts.last[0]).toUpperCase();
+    }
+    return trimmed.length >= 2
+        ? trimmed.substring(0, 2).toUpperCase()
+        : trimmed.toUpperCase();
+  }
+
+
   /// 安全抽取廠區代碼（優先使用結構化 plantCode，其次從 groupName 抽取）
   String get plantBadge {
     if (plantCode.trim().isNotEmpty) return plantCode.trim().toUpperCase();

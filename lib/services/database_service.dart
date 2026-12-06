@@ -115,6 +115,30 @@ class DatabaseService {
     );
   }
 
+
+  /// 取得資料庫中已使用過的標籤（依最近更新排序，優先提供給標籤選擇區）
+  Future<List<String>> getAllUsedTags({int limit = 12}) async {
+    final db = await database;
+    final rows = await db.query(
+      'cards',
+      columns: ['tags'],
+      where: "tags != ''",
+      orderBy: 'updated_at DESC',
+    );
+    final seen = <String>{};
+    for (final row in rows) {
+      final raw = (row['tags'] ?? '') as String;
+      for (final t in raw.split(',')) {
+        final cleaned = t.trim();
+        if (cleaned.isNotEmpty) {
+          seen.add(cleaned);
+          if (seen.length >= limit) return seen.toList();
+        }
+      }
+    }
+    return seen.toList();
+  }
+
   Future<int> insertCard(BusinessCard card) async {
     final db = await database;
     return db.insert('cards', card.toMap());

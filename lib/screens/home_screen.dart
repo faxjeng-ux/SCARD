@@ -1,7 +1,5 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -27,7 +25,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<BusinessCard> _cards = [];
   String _scopeFilter = 'all';
   String _countryFilter = 'all';
-  String _versionLabel = 'v2.7.0';
+  String _versionLabel = 'v2.8.0';
   Timer? _searchDebounce;
   static const int _pageSize = 40;
   bool _hasMore = false;
@@ -84,165 +82,24 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  Future<void> _importFromExternalFile() async {
-    try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['vcf', 'csv'],
-      );
-      if (result == null || result.files.single.path == null) return;
-
-      if (!mounted) return;
-      final defaultScope = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('匯入至哪個分類？'),
-          content: const Text('若檔案內含分類標記將自動套用；未標記者將存入所選分類。'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, BusinessCard.scopePersonal),
-              child: const Text('個人收藏'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, BusinessCard.scopeCompany),
-              child: const Text('公司共用'),
-            ),
-          ],
-        ),
-      );
-      if (defaultScope == null) return;
-
-      final file = File(result.files.single.path!);
-      final content = await file.readAsString(encoding: utf8);
-      final ext = result.files.single.extension?.toLowerCase() ?? 'vcf';
-      final parsedCards = ext == 'csv'
-          ? VCardService.parseCsv(content, fallbackScope: defaultScope)
-          : VCardService.parseVCards(content, fallbackScope: defaultScope);
-
-      if (parsedCards.isEmpty) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('檔案中找不到有效的名片格式')),
-        );
-        return;
-      }
-
-      int addedCount = 0;
-      int skippedCount = 0;
-      for (final card in parsedCards) {
-        final inserted = await DatabaseService.instance.insertIfNotDuplicate(card);
-        if (inserted) {
-          addedCount++;
-        } else {
-          skippedCount++;
-        }
-      }
-
-      await _loadCards();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('成功匯入 $addedCount 張名片（略過重複 $skippedCount 張）'),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('匯入失敗：$e')),
-      );
+  String _densityLabel(String density) {
+    switch (density) {
+      case SecurityService.densityCompact:
+        return '精簡';
+      case SecurityService.densityDense:
+        return '緊湊';
+      default:
+        return '標準';
     }
-  }
-
-  Future<void> _exportByScope(String scope, String label) async {
-    final targetCards = await DatabaseService.instance.getAllCards(
-      scopeFilter: scope,
-    );
-    if (targetCards.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('目前沒有「$label」可匯出')),
-      );
-      return;
-    }
-
-    if (scope == BusinessCard.scopeCompany && mounted) {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('SWICO 資安外傳確認'),
-          content: Text(
-            '即將匯出 ${targetCards.length} 筆「公司機密名片」至外部應用程式（如 LINE），請確認接收對象為公司授權人員。',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('確認匯出'),
-            ),
-          ],
-        ),
-      );
-      if (confirm != true) return;
-    }
-
-    await VCardService.exportBatchAndShare(targetCards, label: label);
-  }
-
-  void _showImportExportSheet() {
-    showModalBottomSheet(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.file_download_outlined),
-              title: const Text('匯入名片王 / 通訊錄 (.vcf / .csv)'),
-              subtitle: const Text('支援舊版中文防亂碼與名片王 CSV 整批匯入'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _importFromExternalFile();
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.business_outlined),
-              title: const Text('匯出「公司共用」名片至 LINE (.vcf)'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _exportByScope(BusinessCard.scopeCompany, '公司群組名片');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.person_outline),
-              title: const Text('匯出「個人收藏」名片 (.vcf)'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _exportByScope(BusinessCard.scopePersonal, '個人名片');
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  String _monogram(String name) {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return 'SW';
-    if (trimmed.contains(' ')) {
-      final parts = trimmed.split(RegExp(r'\s+'));
-      return (parts.first[0] + parts.last[0]).toUpperCase();
-    }
-    return trimmed.length >= 2 ? trimmed.substring(trimmed.length - 2) : trimmed;
   }
 
   @override
   Widget build(BuildContext context) {
     final masked = _security.privacyMaskEnabled;
     final primary = Theme.of(context).colorScheme.primary;
+    final density = _security.cardDensity;
+    final isCompact = density == SecurityService.densityCompact;
+    final isDense = density == SecurityService.densityDense;
 
     return Scaffold(
       appBar: AppBar(
@@ -251,30 +108,60 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             const Text('S-CARD 名片庫', style: TextStyle(fontSize: 18)),
             Text(
-              'SWICO $_versionLabel · ${_security.employeePlant}',
-              style: const TextStyle(fontSize: 11, color: Color(0xFFF59E0B)),
+              'SWICO · ${_security.employeePlantCode} · $_versionLabel',
+              style: const TextStyle(fontSize: 11, color: Colors.white70),
             ),
           ],
         ),
         actions: [
-          IconButton(
-            icon: Icon(
-              masked ? Icons.visibility_off : Icons.visibility_outlined,
+          PopupMenuButton<String>(
+            tooltip: '調整版面密度',
+            onSelected: (val) => _security.setCardDensity(val),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: SecurityService.densityStandard,
+                child: Text('標準版面（完整標籤與摘要）'),
+              ),
+              PopupMenuItem(
+                value: SecurityService.densityCompact,
+                child: Text('精簡版面（一頁約 6–7 筆）'),
+              ),
+              PopupMenuItem(
+                value: SecurityService.densityDense,
+                child: Text('緊湊清單（一頁 8–10 筆）'),
+              ),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.view_agenda_outlined, size: 18),
+                  const SizedBox(width: 4),
+                  Text(
+                    _densityLabel(density),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
             ),
-            tooltip: masked ? '關閉隱私遮罩' : '開啟 NDA 隱私遮罩',
-            onPressed: _security.togglePrivacyMask,
+          ),
+          IconButton(
+            icon: Icon(masked ? Icons.visibility_off : Icons.visibility_outlined),
+            tooltip: 'NDA 隱私遮罩',
+            onPressed: () => _security.togglePrivacyMask(),
           ),
           IconButton(
             icon: const Icon(Icons.lock_outline),
             tooltip: '立即鎖定',
-            onPressed: _security.lockNow,
+            onPressed: () => _security.lockNow(),
           ),
         ],
       ),
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
             child: SearchBar(
               controller: _searchController,
               hintText: '多關鍵字搜尋（例：TWSW 採購 / 繁簡越文）...',
@@ -346,17 +233,35 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           Expanded(
             child: _cards.isEmpty
-                ? const Center(
-                    child: Text(
-                      '尚無符合條件的名片\n請點擊下方「掃描名片」或「匯入 / 匯出」',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.grey, fontSize: 14.5),
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          '尚無符合條件的名片\n請切換至底部「掃描」分頁新增或匯入',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.grey, fontSize: 14.5),
+                        ),
+                        const SizedBox(height: 12),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(backgroundColor: primary),
+                          onPressed: widget.onSwitchToScan,
+                          icon: const Icon(Icons.center_focus_strong_outlined),
+                          label: const Text('前往掃描名片'),
+                        ),
+                      ],
                     ),
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      4,
+                      16,
+                      isDense ? 8 : 12,
+                    ),
                     itemCount: _cards.length + (_hasMore ? 1 : 0),
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    separatorBuilder: (_, __) =>
+                        SizedBox(height: isDense ? 4 : (isCompact ? 6 : 8)),
                     itemBuilder: (context, index) {
                       if (index >= _cards.length) {
                         return Padding(
@@ -368,9 +273,6 @@ class _HomeScreenState extends State<HomeScreen> {
                         );
                       }
                       final card = _cards[index];
-                      final snippet = _searchController.text.trim().isNotEmpty
-                          ? card.matchSnippet(_searchController.text)
-                          : '';
                       final hasAvatar = card.avatarPath.isNotEmpty &&
                           File(card.avatarPath).existsSync();
                       final subtitleParts = [
@@ -379,81 +281,124 @@ class _HomeScreenState extends State<HomeScreen> {
                             : card.company,
                         card.title,
                       ].where((s) => s.isNotEmpty).join(' · ');
+                      final snippet = _searchController.text.trim().isNotEmpty
+                          ? card.matchSnippet(_searchController.text)
+                          : '';
+
+                      final avatarRadius = isDense ? 15.0 : (isCompact ? 18.0 : 22.0);
+                      final boxSize = isDense ? 32.0 : (isCompact ? 38.0 : 44.0);
 
                       return Card(
                         elevation: 0,
                         margin: EdgeInsets.zero,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(isDense ? 10 : 14),
                           side: BorderSide(color: Colors.grey.shade300),
                         ),
                         child: ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 6,
+                          dense: isDense || isCompact,
+                          visualDensity: isDense
+                              ? const VisualDensity(vertical: -3)
+                              : (isCompact
+                                  ? const VisualDensity(vertical: -1)
+                                  : VisualDensity.standard),
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: isDense ? 10 : 14,
+                            vertical: isDense ? 0 : (isCompact ? 2 : 6),
                           ),
                           leading: hasAvatar
                               ? CircleAvatar(
-                                  radius: 22,
+                                  radius: avatarRadius,
                                   backgroundImage:
                                       FileImage(File(card.avatarPath)),
                                 )
                               : Container(
-                                  width: 44,
-                                  height: 44,
+                                  width: boxSize,
+                                  height: boxSize,
                                   decoration: BoxDecoration(
                                     color: const Color(0xFFE6EEF8),
-                                    borderRadius: BorderRadius.circular(12),
+                                    borderRadius: BorderRadius.circular(
+                                        isDense ? 8 : 12),
                                   ),
                                   alignment: Alignment.center,
                                   child: Text(
-                                    _monogram(card.name),
-                                    style: const TextStyle(
+                                    BusinessCard.monogram(card.name),
+                                    style: TextStyle(
                                       fontWeight: FontWeight.bold,
-                                      color: Color(0xFF0D2B4E),
-                                      fontSize: 13.5,
+                                      color: const Color(0xFF0D2B4E),
+                                      fontSize: isDense ? 11.5 : 13.5,
                                     ),
                                   ),
                                 ),
-                          title: Text(
-                            card.name.isEmpty ? '未命名聯絡人' : card.name,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          title: Row(
                             children: [
-                              if (subtitleParts.isNotEmpty)
-                                Text(
-                                  subtitleParts,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 12.5),
-                                ),
-                              if (snippet.isNotEmpty && !masked)
-                                Text(
-                                  snippet,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: Color(0xFF1A73E8),
+                              Expanded(
+                                child: Text(
+                                  card.name.isEmpty ? '未命名聯絡人' : card.name,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: isDense ? 14 : 15,
                                   ),
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 4,
-                                runSpacing: 4,
-                                children: [
-                                  if (card.plantBadge.isNotEmpty)
-                                    _pillTag(card.plantBadge),
-                                  if (card.country.isNotEmpty)
-                                    _pillTag(card.country.split(' ').first),
-                                  _pillTag(card.isCompany ? '公司共用' : '個人收藏'),
-                                ],
                               ),
+                              if (isDense && card.plantBadge.isNotEmpty)
+                                _pillTag(card.plantBadge),
                             ],
                           ),
+                          subtitle: isDense
+                              ? (subtitleParts.isNotEmpty
+                                  ? Text(
+                                      subtitleParts,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11.5),
+                                    )
+                                  : null)
+                              : Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (subtitleParts.isNotEmpty)
+                                      Text(
+                                        isCompact && card.plantBadge.isNotEmpty
+                                            ? '$subtitleParts · ${card.plantBadge}'
+                                            : subtitleParts,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: isCompact ? 12 : 12.5,
+                                        ),
+                                      ),
+                                    if (!isCompact &&
+                                        snippet.isNotEmpty &&
+                                        !masked)
+                                      Text(
+                                        snippet,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          color: Color(0xFF1A73E8),
+                                        ),
+                                      ),
+                                    if (!isCompact) ...[
+                                      const SizedBox(height: 4),
+                                      Wrap(
+                                        spacing: 4,
+                                        runSpacing: 4,
+                                        children: [
+                                          if (card.plantBadge.isNotEmpty)
+                                            _pillTag(card.plantBadge),
+                                          if (card.country.isNotEmpty)
+                                            _pillTag(card.country.split(' ').first),
+                                          _pillTag(
+                                            card.isCompany ? '公司共用' : '個人收藏',
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ],
+                                ),
                           trailing: _security.themeTemplate ==
                                   SecurityService.templateMinimal
                               ? Row(
@@ -483,7 +428,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                     ),
                                   ],
                                 )
-                              : const Icon(Icons.chevron_right),
+                              : const Icon(Icons.chevron_right, size: 18),
                           onTap: () async {
                             final changed = await Navigator.push<bool>(
                               context,
@@ -499,56 +444,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     },
                   ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: primary,
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onPressed: widget.onSwitchToScan,
-                        icon: const Icon(Icons.center_focus_strong_outlined),
-                        label: const Text(
-                          '掃描名片',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onPressed: _showImportExportSheet,
-                        icon: const Icon(Icons.swap_vert),
-                        label: const Text(
-                          '匯入 / 匯出',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '可試搜「銀寶」、「an」或「採購」，點名片可查看詳情。',
-                  style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
-                ),
-              ],
-            ),
-          ),
         ],
       ),
     );
@@ -558,13 +453,16 @@ class _HomeScreenState extends State<HomeScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: Colors.grey.shade100,
-        borderRadius: BorderRadius.circular(5),
-        border: Border.all(color: Colors.grey.shade300, width: 0.7),
+        color: const Color(0xFFE6EEF8),
+        borderRadius: BorderRadius.circular(6),
       ),
       child: Text(
         text,
-        style: TextStyle(fontSize: 10.5, color: Colors.grey.shade800),
+        style: const TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: Color(0xFF0D2B4E),
+        ),
       ),
     );
   }

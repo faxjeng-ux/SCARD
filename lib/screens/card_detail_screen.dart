@@ -37,6 +37,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
   late String _scope;
   late String _country;
   late List<String> _tags;
+  List<String> _knownTags = [];
   late String _frontImagePath;
   late String _backImagePath;
   late String _avatarPath;
@@ -82,6 +83,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     _websiteCtrl = TextEditingController(text: c.website);
     _addressCtrl = TextEditingController(text: c.address);
     _notesCtrl = TextEditingController(text: c.notes);
+    _loadKnownTags();
   }
 
   @override
@@ -98,6 +100,11 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     _addressCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadKnownTags() async {
+    final used = await DatabaseService.instance.getAllUsedTags(limit: 12);
+    if (mounted) setState(() => _knownTags = used);
   }
 
   void _applyCardToControllers(BusinessCard c) {
@@ -555,8 +562,9 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     final masked = _security.privacyMaskEnabled;
 
     final allDisplayTags = <String>{
-      ...BusinessCard.suggestedTags,
       ..._tags,
+      ..._knownTags,
+      ...BusinessCard.suggestedTags,
     }.toList();
 
     return Scaffold(

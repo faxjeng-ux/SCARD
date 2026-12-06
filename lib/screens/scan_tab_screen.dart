@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:cunning_document_scanner/cunning_document_scanner.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
@@ -7,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/business_card.dart';
 import '../services/card_parser.dart';
+import '../services/database_service.dart';
 import '../services/ocr_service.dart';
 import '../services/security_service.dart';
 import '../services/vcard_service.dart';
@@ -52,7 +55,7 @@ class _ScanTabScreenState extends State<ScanTabScreen> {
   }
 
   Future<BusinessCard> _recognizeOrFallback(String savedPath) async {
-    final owner = '${_security.employeeName} (${_security.employeePlant})';
+    final owner = '${_security.employeeName} (${_security.employeePlantCode})';
     try {
       final ocrResult = await _ocrService.recognizeImage(savedPath);
       return CardParser.parse(
@@ -61,12 +64,14 @@ class _ScanTabScreenState extends State<ScanTabScreen> {
         imagePath: savedPath,
       ).copyWith(
         scope: BusinessCard.scopeCompany,
+        plantCode: _security.employeePlantCode,
         groupName: _security.employeePlant,
         ownerName: owner,
       );
     } catch (e) {
       return BusinessCard(
         scope: BusinessCard.scopeCompany,
+        plantCode: _security.employeePlantCode,
         groupName: _security.employeePlant,
         ownerName: owner,
         imagePath: savedPath,
@@ -223,6 +228,199 @@ class _ScanTabScreenState extends State<ScanTabScreen> {
     }
   }
 
+  Future<void> _importFromExternalFile() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(type: FileType.any);
+      if (result == null || result.files.single.path == null) return;
+      final filePath = result.files.single.path!;
+      final ext = p.extension(filePath).toLowerCase().replaceFirst('.', '');
+      if (!['vcf', 'csv', 'xlsx'].contains(ext)) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('請選擇 .xlsx、.csv 或 .vcf 檔案')),
+        );
+        return;
+      }
+
+      final file = File(filePath);
+      final plantCode = _security.employeePlantCode;
+      final owner = '${_security.employeeName} ($plantCode)';
+      List<BusinessCard> parsedCards;
+      if (ext == 'xlsx') {
+        final bytes = await file.readAsBytes();
+        parsedCards = VCardService.parseExcel(
+          bytes,
+          defaultPlantCode: plantCode,
+          defaultOwnerName: owner,
+        );
+      } else if (ext == 'csv') {
+        final content = await file.readAsString(encoding: utf8);
+        parsedCards = VCardService.parseCsv(
+          content,
+          defaultPlantCode: plantCode,
+          defaultOwnerName: owner,
+        );
+      } else {
+        final content = await file.readAsString(encoding: utf8);
+        parsedCards = VCardService.parseVCards(content);
+      }
+
+      if (parsedCards.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('檔案中找不到有效的名片格式')),
+        );
+        return;
+      }
+
+      final previewNames = parsedCards
+          .map((c) => c.name.isEmpty ? c.company : c.name)
+          .where((n) => n.isNotEmpty)
+          .take(3)
+          .join('、');
+
+      if (!mounted) return;
+      final chosenScope = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('偵測到 ${parsedCards.length} 筆名片'),
+          content: Text(
+            '前幾筆預覽：$previewNames...\n\n'
+            '請選擇要匯入至哪個分類（自動過濾重複資料）：',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, BusinessCard.scopePersonal),
+              child: const Text('個人收藏'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, BusinessCard.scopeCompany),
+              child: Text('公司共用 ($plantCode)'),
+            ),
+          ],
+        ),
+      );
+      if (chosenScope == null) return;
+
+      int addedCount = 0;
+      int skippedCount = 0;
+      for (final card in parsedCards) {
+        final toInsert = chosenScope == BusinessCard.scopeCompany
+            ? card.copyWith(
+                scope: BusinessCard.scopeCompany,
+                plantCode: card.plantCode.isNotEmpty ? card.plantCode : plantCode,
+                groupName: card.groupName.isNotEmpty
+                    ? card.groupName
+                    : BusinessCard.formatPlantLabel(plantCode),
+                ownerName: card.ownerName.isNotEmpty ? card.ownerName : owner,
+              )
+            : card.copyWith(scope: BusinessCard.scopePersonal);
+
+        final inserted =
+            await DatabaseService.instance.insertIfNotDuplicate(toInsert);
+        if (inserted) {
+          addedCount++;
+        } else {
+          skippedCount++;
+        }
+      }
+
+      widget.onCardsUpdated();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('成功匯入 $addedCount 張名片（略過重複 $skippedCount 張）'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('匯入失敗：$e')),
+      );
+    }
+  }
+
+  Future<void> _exportByScope(String scope, String label) async {
+    final targetCards = await DatabaseService.instance.getAllCards(
+      scopeFilter: scope,
+    );
+    if (targetCards.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('目前沒有「$label」可匯出')),
+      );
+      return;
+    }
+
+    if (scope == BusinessCard.scopeCompany && mounted) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('SWICO 資安外傳確認'),
+          content: Text(
+            '即將匯出 ${targetCards.length} 筆「公司機密名片」至外部應用程式（如 LINE），請確認接收對象為公司授權人員。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('確認匯出'),
+            ),
+          ],
+        ),
+      );
+      if (confirm != true) return;
+    }
+
+    await VCardService.exportBatchAndShare(targetCards, label: label);
+  }
+
+  void _showImportExportSheet() {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.file_upload_outlined),
+              title: const Text('匯入名片王 / 手機通訊錄 (.xlsx / .csv / .vcf)'),
+              subtitle: const Text('支援大量匯入，自動過濾重複聯絡人'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _importFromExternalFile();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.business_outlined),
+              title: const Text('匯出「公司共用名片」(.vcf)'),
+              subtitle: const Text('整批傳送至 LINE 團隊群組或同事'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _exportByScope(BusinessCard.scopeCompany, 'SWICO 公司共用名片');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.person_outline),
+              title: const Text('匯出「個人收藏名片」(.vcf)'),
+              subtitle: const Text('轉存至手機通訊錄或個人備份'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _exportByScope(BusinessCard.scopePersonal, '個人名片');
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _processSingleImage({
     required String rawPath,
     XFile? xFile,
@@ -343,6 +541,12 @@ class _ScanTabScreenState extends State<ScanTabScreen> {
             title: '掃描名片 QR Code 匯入',
             subtitle: '掃描同事或客戶的數位名片 QR Code',
             onTap: _isProcessing ? null : _scanQrToImport,
+          ),
+          _actionCard(
+            icon: Icons.swap_vert,
+            title: '檔案匯入 / 匯出（XLSX / CSV / VCF）',
+            subtitle: '直接支援名片王 .xlsx / .csv / .vcf 大量匯入與批次匯出',
+            onTap: _isProcessing ? null : _showImportExportSheet,
           ),
         ],
       ),

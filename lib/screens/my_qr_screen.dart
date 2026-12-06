@@ -10,8 +10,6 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/business_card.dart';
 import '../services/security_service.dart';
-import '../services/vcard_service.dart';
-import 'settings_screen.dart';
 
 class MyQrScreen extends StatefulWidget {
   final BusinessCard? customCard;
@@ -33,6 +31,120 @@ class _MyQrScreenState extends State<MyQrScreen> {
   bool _includeNotes = false;
 
   bool get _isPersonal => widget.customCard == null;
+
+  Future<void> _openEditMyCardDialog() async {
+    final sec = SecurityService.instance;
+    final nameCtrl = TextEditingController(text: sec.employeeName);
+    final titleCtrl = TextEditingController(text: sec.employeeTitle);
+    final deptCtrl = TextEditingController(text: sec.employeeDepartment);
+    final mobileCtrl = TextEditingController(text: sec.employeePhone);
+    final phoneCtrl = TextEditingController(text: sec.employeeCompanyPhone);
+    final emailCtrl = TextEditingController(text: sec.employeeEmail);
+    final notesCtrl = TextEditingController(text: sec.employeeNotes);
+    String plant = sec.employeePlant;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('編輯我的名片資訊'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: '姓名'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: titleCtrl,
+                    decoration: const InputDecoration(labelText: '職稱'),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    value: BusinessCard.swicoPlants.contains(plant)
+                        ? plant
+                        : BusinessCard.swicoPlants.first,
+                    decoration: const InputDecoration(labelText: '所屬廠區'),
+                    items: BusinessCard.swicoPlants
+                        .map((pl) => DropdownMenuItem(value: pl, child: Text(pl)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setDlg(() => plant = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: deptCtrl,
+                    decoration: const InputDecoration(labelText: '部門（例：業務部）'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: mobileCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(labelText: '手機'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: phoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(labelText: '公司電話 / 分機'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(labelText: 'Email'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: notesCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(labelText: '備註 / 個人簡介'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('儲存'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (saved == true) {
+      await sec.updateMyCardProfile(
+        name: nameCtrl.text,
+        title: titleCtrl.text,
+        department: deptCtrl.text,
+        mobile: mobileCtrl.text,
+        companyPhone: phoneCtrl.text,
+        email: emailCtrl.text,
+        plant: plant,
+        notes: notesCtrl.text,
+      );
+      if (mounted) setState(() {});
+    }
+
+    nameCtrl.dispose();
+    titleCtrl.dispose();
+    deptCtrl.dispose();
+    mobileCtrl.dispose();
+    phoneCtrl.dispose();
+    emailCtrl.dispose();
+    notesCtrl.dispose();
+  }
 
   Future<void> _uploadMyCardPhoto({required bool fromCamera}) async {
     String? sourcePath;
@@ -213,14 +325,8 @@ class _MyQrScreenState extends State<MyQrScreen> {
           if (_isPersonal)
             IconButton(
               icon: const Icon(Icons.edit_outlined),
-              tooltip: '編輯個人資料',
-              onPressed: () async {
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                );
-                if (mounted) setState(() {});
-              },
+              tooltip: '編輯我的名片資訊',
+              onPressed: _openEditMyCardDialog,
             ),
         ],
       ),
@@ -317,6 +423,14 @@ class _MyQrScreenState extends State<MyQrScreen> {
                                   fontSize: 12.5,
                                 ),
                               ),
+                            if (_includePhone && card.phone.isNotEmpty)
+                              Text(
+                                card.phone,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                ),
+                              ),
                             if (_includeEmail && card.email.isNotEmpty)
                               Text(
                                 card.email,
@@ -394,11 +508,22 @@ class _MyQrScreenState extends State<MyQrScreen> {
               ),
             ],
             const SizedBox(height: 16),
-            const Text(
-              '選擇分享欄位（隱私可控）',
-              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  '選擇分享欄位（隱私可控）',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+                ),
+                if (_isPersonal)
+                  TextButton.icon(
+                    onPressed: _openEditMyCardDialog,
+                    icon: const Icon(Icons.edit, size: 16),
+                    label: const Text('編輯資料'),
+                  ),
+              ],
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             Wrap(
               spacing: 6,
               runSpacing: 4,

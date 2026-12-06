@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+import 'package:excel/excel.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as p;
@@ -174,33 +176,93 @@ class VCardService {
     return cards;
   }
 
-  /// 解析名片王匯出的 .csv 檔案（支援繁/簡/英文表頭自動對應）
+  /// 解析名片王匯出的 .xlsx 檔案（支援 export_data 41 欄格式）
+  static List<BusinessCard> parseExcel(
+    Uint8List bytes, {
+    String fallbackScope = BusinessCard.scopePersonal,
+    String defaultPlantCode = '',
+    String defaultOwnerName = '',
+  }) {
+    final excel = Excel.decodeBytes(bytes);
+    if (excel.tables.isEmpty) return [];
+    final sheetName = excel.tables.containsKey('export_data')
+        ? 'export_data'
+        : excel.tables.keys.first;
+    final sheet = excel.tables[sheetName];
+    if (sheet == null || sheet.rows.length < 2) return [];
+
+    final rows = sheet.rows.map((row) {
+      return row.map((cell) {
+        final val = cell?.value;
+        return val == null ? '' : val.toString().trim();
+      }).toList();
+    }).toList();
+
+    return _rowsToBusinessCards(
+      rows,
+      fallbackScope: fallbackScope,
+      defaultPlantCode: defaultPlantCode,
+      defaultOwnerName: defaultOwnerName,
+    );
+  }
+
+  /// 解析名片王匯出的 .csv 檔案（支援繁/簡/英文與名片王 41 欄表頭自動對應）
   static List<BusinessCard> parseCsv(
     String content, {
     String fallbackScope = BusinessCard.scopePersonal,
+    String defaultPlantCode = '',
+    String defaultOwnerName = '',
   }) {
     final cleaned = content.replaceFirst('\uFEFF', '');
     final rows = _parseCsvRows(cleaned);
+    return _rowsToBusinessCards(
+      rows,
+      fallbackScope: fallbackScope,
+      defaultPlantCode: defaultPlantCode,
+      defaultOwnerName: defaultOwnerName,
+    );
+  }
+
+  static List<BusinessCard> _rowsToBusinessCards(
+    List<List<String>> rows, {
+    required String fallbackScope,
+    required String defaultPlantCode,
+    required String defaultOwnerName,
+  }) {
     if (rows.length < 2) return [];
 
     final headers = rows.first.map((h) => h.trim().toLowerCase()).toList();
-    int findCol(List<String> candidates) {
-      for (int i = 0; i < headers.length; i++) {
-        if (candidates.any((c) => headers[i].contains(c))) return i;
+    int findCol(List<String> candidates, {List<String> exclude = const []}) {
+      for (final c in candidates) {
+        for (int i = 0; i < headers.length; i++) {
+          final h = headers[i];
+          if (exclude.any((ex) => h.contains(ex))) continue;
+          if (h == c || h.contains(c)) return i;
+        }
       }
       return -1;
     }
 
     final idxName = findCol(['姓名', 'name', 'full name', '聯絡人']);
-    final idxCompany = findCol(['公司', 'company', 'org', 'organization']);
-    final idxTitle = findCol(['職稱', '职称', 'title', 'job', 'position']);
-    final idxMobile = findCol(['手機', '手机', 'mobile', 'cell']);
-    final idxPhone = findCol(['電話', '电话', 'tel', 'phone', 'work']);
-    final idxFax = findCol(['傳真', '传真', 'fax']);
-    final idxEmail = findCol(['email', 'e-mail', '信箱', '郵件']);
+    final idxCompany = findCol(['公司1', '公司', 'company', 'org', 'organization']);
+    final idxCompany2 = findCol(['公司2']);
+    final idxDept = findCol(['部門1', '部門', '部门', 'department', 'dept']);
+    final idxTitle = findCol(['職位1', '職稱', '職位', '职称', '职位', 'title', 'job', 'position']);
+    final idxMobile = findCol(['手機1', '手機', '手机1', '手机', 'mobile', 'cell']);
+    final idxMobile2 = findCol(['手機2', '手机2']);
+    final idxPhone = findCol(['電話1', '電話', '电话1', '电话', 'tel', 'phone', 'work']);
+    final idxPhone2 = findCol(['電話2', '电话2']);
+    final idxFax = findCol(['傳真1', '傳真', '传真1', '传真', 'fax']);
+    final idxEmail = findCol(['電子郵件1', 'email', 'e-mail', '信箱', '郵件']);
+    final idxEmail2 = findCol(['電子郵件2']);
     final idxWeb = findCol(['網站', '网站', '網址', 'web', 'url']);
-    final idxAddr = findCol(['地址', 'address', 'adr']);
-    final idxNotes = findCol(['備註', '备注', 'note']);
+    final idxAddr = findCol(['地址1', '地址', 'address', 'adr']);
+    final idxAddr2 = findCol(['地址2']);
+    final idxNotes = findCol(['備註1', '備註', '备注1', '备注', 'note']);
+    final idxNotes2 = findCol(['備註2', '备注2']);
+    final idxNotes3 = findCol(['備註3', '备注3']);
+    final idxIndustry = findCol(['行業', '行业']);
+    final idxNickname = findCol(['暱稱', '昵称']);
 
     String cell(List<String> row, int idx) =>
         (idx >= 0 && idx < row.length) ? row[idx].trim() : '';
@@ -215,9 +277,35 @@ class VCardService {
       if (name.isEmpty && company.isEmpty && mobile.isEmpty && email.isEmpty) {
         continue;
       }
+
+      var web = cell(row, idxWeb);
+      if (web.toUpperCase().startsWith('WORK:')) {
+        web = web.substring(5).trim();
+      }
+
+      final extraNotes = <String>[
+        if (cell(row, idxNotes).isNotEmpty) cell(row, idxNotes),
+        if (cell(row, idxCompany2).isNotEmpty && cell(row, idxCompany2) != company)
+          '第二公司: ${cell(row, idxCompany2)}',
+        if (cell(row, idxMobile2).isNotEmpty) '手機2: ${cell(row, idxMobile2)}',
+        if (cell(row, idxPhone2).isNotEmpty) '電話2: ${cell(row, idxPhone2)}',
+        if (cell(row, idxEmail2).isNotEmpty) 'Email2: ${cell(row, idxEmail2)}',
+        if (cell(row, idxAddr2).isNotEmpty) '地址2: ${cell(row, idxAddr2)}',
+        if (cell(row, idxNotes2).isNotEmpty) '備註2: ${cell(row, idxNotes2)}',
+        if (cell(row, idxNotes3).isNotEmpty) '備註3: ${cell(row, idxNotes3)}',
+        if (cell(row, idxIndustry).isNotEmpty) '行業: ${cell(row, idxIndustry)}',
+        if (cell(row, idxNickname).isNotEmpty) '暱稱: ${cell(row, idxNickname)}',
+      ];
+
       cards.add(
         BusinessCard(
           scope: fallbackScope,
+          plantCode: fallbackScope == BusinessCard.scopeCompany ? defaultPlantCode : '',
+          department: cell(row, idxDept),
+          groupName: fallbackScope == BusinessCard.scopeCompany && defaultPlantCode.isNotEmpty
+              ? BusinessCard.formatPlantLabel(defaultPlantCode)
+              : '',
+          ownerName: defaultOwnerName,
           name: name,
           company: company,
           title: cell(row, idxTitle),
@@ -225,9 +313,9 @@ class VCardService {
           phone: cell(row, idxPhone),
           fax: cell(row, idxFax),
           email: email,
-          website: cell(row, idxWeb),
+          website: web,
           address: cell(row, idxAddr),
-          notes: cell(row, idxNotes),
+          notes: extraNotes.join(' | '),
         ),
       );
     }

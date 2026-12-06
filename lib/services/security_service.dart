@@ -19,6 +19,10 @@ class SecurityService extends ChangeNotifier {
   static const String rolePlantLead = 'plant_lead';
   static const String roleAdmin = 'admin';
 
+  static const String densityStandard = 'standard';
+  static const String densityCompact = 'compact';
+  static const String densityDense = 'dense';
+
   static const allowedDomains = [
     '@swicovp.com',
     '@swico.com.tw',
@@ -39,10 +43,14 @@ class SecurityService extends ChangeNotifier {
   bool _privacyMaskEnabled = false;
   bool _lockEnabled = true;
   String _themeTemplate = templateNavy;
+  String _cardDensity = densityStandard;
   String _role = roleMember;
   String _employeeName = 'SWICO 同仁';
   String _employeeTitle = '';
   String _employeePhone = '';
+  String _employeeCompanyPhone = '';
+  String _employeeDepartment = '';
+  String _employeeNotes = '';
   String _employeeEmail = '';
   String _employeePlant = BusinessCard.swicoPlants.first;
   String _myCardImagePath = '';
@@ -58,6 +66,7 @@ class SecurityService extends ChangeNotifier {
   bool get privacyMaskEnabled => _privacyMaskEnabled;
   bool get lockEnabled => _lockEnabled;
   String get themeTemplate => _themeTemplate;
+  String get cardDensity => _cardDensity;
   String get role => _role;
   String get roleLabel {
     switch (_role) {
@@ -75,6 +84,9 @@ class SecurityService extends ChangeNotifier {
   String get employeeName => _employeeName;
   String get employeeTitle => _employeeTitle;
   String get employeePhone => _employeePhone;
+  String get employeeCompanyPhone => _employeeCompanyPhone;
+  String get employeeDepartment => _employeeDepartment;
+  String get employeeNotes => _employeeNotes;
   String get employeeEmail => _employeeEmail;
   String get employeePlant => _employeePlant;
   String get employeePlantCode => BusinessCard.extractPlantCode(_employeePlant);
@@ -101,12 +113,15 @@ class SecurityService extends ChangeNotifier {
     return BusinessCard(
       scope: BusinessCard.scopeCompany,
       plantCode: employeePlantCode,
+      department: _employeeDepartment,
       groupName: _employeePlant,
       name: _employeeName,
       title: _employeeTitle,
       company: '崇瑋工業股份有限公司 SWICO',
       mobile: _employeePhone,
+      phone: _employeeCompanyPhone,
       email: _employeeEmail,
+      notes: _employeeNotes,
       imagePath: _myCardImagePath,
     );
   }
@@ -130,6 +145,13 @@ class SecurityService extends ChangeNotifier {
         _employeeName = (data['employeeName'] ?? 'SWICO 同仁') as String;
         _employeeTitle = (data['employeeTitle'] ?? '') as String;
         _employeePhone = (data['employeePhone'] ?? '') as String;
+        _employeeCompanyPhone = (data['employeeCompanyPhone'] ?? '') as String;
+        _employeeDepartment = (data['employeeDepartment'] ?? '') as String;
+        _employeeNotes = (data['employeeNotes'] ?? '') as String;
+        final dens = (data['cardDensity'] ?? densityStandard) as String;
+        if ([densityStandard, densityCompact, densityDense].contains(dens)) {
+          _cardDensity = dens;
+        }
         _employeeEmail = (data['employeeEmail'] ?? '') as String;
         final plant = (data['employeePlant'] ?? '') as String;
         if (BusinessCard.swicoPlants.contains(plant)) _employeePlant = plant;
@@ -159,6 +181,10 @@ class SecurityService extends ChangeNotifier {
       'employeeName': _employeeName,
       'employeeTitle': _employeeTitle,
       'employeePhone': _employeePhone,
+      'employeeCompanyPhone': _employeeCompanyPhone,
+      'employeeDepartment': _employeeDepartment,
+      'employeeNotes': _employeeNotes,
+      'cardDensity': _cardDensity,
       'employeeEmail': _employeeEmail,
       'employeePlant': _employeePlant,
       'themeTemplate': _themeTemplate,
@@ -175,6 +201,35 @@ class SecurityService extends ChangeNotifier {
 
   Future<void> saveMyCardImage(String path) async {
     _myCardImagePath = path;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> setCardDensity(String density) async {
+    if (![densityStandard, densityCompact, densityDense].contains(density)) return;
+    _cardDensity = density;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> updateMyCardProfile({
+    required String name,
+    required String title,
+    required String department,
+    required String mobile,
+    required String companyPhone,
+    required String email,
+    required String plant,
+    required String notes,
+  }) async {
+    _employeeName = name.trim().isEmpty ? 'SWICO 同仁' : name.trim();
+    _employeeTitle = title.trim();
+    _employeeDepartment = department.trim();
+    _employeePhone = mobile.trim();
+    _employeeCompanyPhone = companyPhone.trim();
+    _employeeEmail = email.trim().toLowerCase();
+    _employeePlant = plant;
+    _employeeNotes = notes.trim();
     await _persist();
     notifyListeners();
   }

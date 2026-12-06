@@ -258,7 +258,7 @@ class _TeamScreenState extends State<TeamScreen> {
                                   ),
                                   alignment: Alignment.center,
                                   child: Text(
-                                    _monogram(card.name),
+                                    BusinessCard.monogram(card.name),
                                     style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                       color: Color(0xFF0D2B4E),
