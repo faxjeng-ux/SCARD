@@ -28,6 +28,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late String _selectedPlant;
   late String _selectedTemplate;
   late bool _lockEnabled;
+  late bool _shakeToQrEnabled;
+  late String _shakeSensitivity;
+  late bool _flipToLockEnabled;
+  late int _flipLockDelaySec;
   late int _backupIntervalDays;
   List<File> _localBackups = [];
   String _versionLabel = '載入中...';
@@ -50,6 +54,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         : BusinessCard.swicoPlants.first;
     _selectedTemplate = _security.themeTemplate;
     _lockEnabled = _security.lockEnabled;
+    _shakeToQrEnabled = _security.shakeToQrEnabled;
+    _shakeSensitivity = _security.shakeSensitivity;
+    _flipToLockEnabled = _security.flipToLockEnabled;
+    _flipLockDelaySec = _security.flipLockDelaySec;
     _backupIntervalDays = _security.backupIntervalDays;
     _loadInfo();
   }
@@ -95,6 +103,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       themeTemplate: _selectedTemplate,
       role: _selectedRole,
       lockEnabled: _lockEnabled,
+      shakeToQrEnabled: _shakeToQrEnabled,
+      shakeSensitivity: _shakeSensitivity,
+      flipToLockEnabled: _flipToLockEnabled,
+      flipLockDelaySec: _flipLockDelaySec,
       backupIntervalDays: _backupIntervalDays,
       updateManifestUrl: _updateUrlCtrl.text,
       ollamaEndpoint: _ollamaCtrl.text,
@@ -204,6 +216,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Widget _buildMotionSection() {
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: Colors.grey.shade300),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.vibration, size: 18, color: Color(0xFF0D2B4E)),
+                SizedBox(width: 6),
+                Text(
+                  '體感捷徑與防窺鎖定（Android / iOS 通用）',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('搖一搖開啟「我的 QR 名片」'),
+              subtitle: const Text('僅於 App 前景偵測；已開啟 QR 時再搖一次返回'),
+              value: _shakeToQrEnabled,
+              onChanged: (v) => setState(() => _shakeToQrEnabled = v),
+            ),
+            if (_shakeToQrEnabled) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('觸發靈敏度', style: TextStyle(fontSize: 13)),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: SecurityService.shakeSensNormal,
+                          label: Text('標準'),
+                        ),
+                        ButtonSegment(
+                          value: SecurityService.shakeSensFirm,
+                          label: Text('需較用力'),
+                        ),
+                      ],
+                      selected: {_shakeSensitivity},
+                      onSelectionChanged: (s) =>
+                          setState(() => _shakeSensitivity = s.first),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const Divider(height: 12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('手機翻面自動鎖定（防窺）'),
+              subtitle: const Text('將螢幕朝下蓋於桌面，立即遮蔽名片並上鎖'),
+              value: _flipToLockEnabled,
+              onChanged: (v) => setState(() => _flipToLockEnabled = v),
+            ),
+            if (_flipToLockEnabled) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('蓋桌鎖定延遲', style: TextStyle(fontSize: 13)),
+                    SegmentedButton<int>(
+                      segments: const [
+                        ButtonSegment(value: 0, label: Text('立即鎖定')),
+                        ButtonSegment(value: 2, label: Text('緩衝 2 秒')),
+                      ],
+                      selected: {_flipLockDelaySec},
+                      onSelectionChanged: (s) =>
+                          setState(() => _flipLockDelaySec = s.first),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final lastBackup = _security.lastBackupAt;
@@ -283,8 +385,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(height: 6),
                   Text(
                     _updateUrlCtrl.text.trim().isEmpty
-                        ? '狀態：尚未設定 version.json，點擊下方可開啟 Drive 資料夾'
-                        : '狀態：已綁定 Google Drive 自動檢查更新',
+                        ? '狀態：預設已綁定 SWICO Google Drive 更新清單'
+                        : '狀態：已自訂 Google Drive 自動檢查更新',
                     style: TextStyle(fontSize: 12.5, color: Colors.grey.shade700),
                   ),
                   const SizedBox(height: 10),
@@ -382,6 +484,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             value: _lockEnabled,
             onChanged: (v) => setState(() => _lockEnabled = v),
           ),
+          const SizedBox(height: 8),
+          _buildMotionSection(),
           const Divider(height: 24),
           const Text(
             '版本自動更新（Google Drive）',
@@ -391,8 +495,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           TextField(
             controller: _updateUrlCtrl,
             decoration: const InputDecoration(
-              labelText: 'Google Drive version.json 下載連結（選填）',
-              hintText: 'https://drive.google.com/uc?export=download&id=...',
+              labelText: '自訂 Google Drive version.json 下載連結（選填）',
+              hintText: '留空即自動使用崇瑋預設更新清單',
             ),
           ),
           const SizedBox(height: 8),

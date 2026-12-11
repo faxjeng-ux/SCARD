@@ -23,6 +23,9 @@ class SecurityService extends ChangeNotifier {
   static const String densityCompact = 'compact';
   static const String densityDense = 'dense';
 
+  static const String shakeSensNormal = 'normal';
+  static const String shakeSensFirm = 'firm';
+
   static const allowedDomains = [
     '@swicovp.com',
     '@swico.com.tw',
@@ -33,7 +36,8 @@ class SecurityService extends ChangeNotifier {
       'https://drive.google.com/drive/folders/1fX8v72W0vZuk-YSOu0hHqOA4ukIv34tT?usp=sharing';
 
   /// 管理員統一預設之 version.json 直接下載連結（填入後 50 位同仁免手動輸入）
-  static const String defaultManifestUrl = '';
+  static const String defaultManifestUrl =
+      'https://drive.google.com/uc?export=download&id=1EdQg44Er3EiddlpghLxwHX_8qtzACaGJ';
 
   static const Duration idleTimeout = Duration(minutes: 15);
 
@@ -42,6 +46,13 @@ class SecurityService extends ChangeNotifier {
   bool _isLocked = false;
   bool _privacyMaskEnabled = false;
   bool _lockEnabled = true;
+
+  // v2.8.2：體感捷徑與翻面防窺鎖定（預設關閉）
+  bool _shakeToQrEnabled = false;
+  String _shakeSensitivity = shakeSensNormal;
+  bool _flipToLockEnabled = false;
+  int _flipLockDelaySec = 0;
+
   String _themeTemplate = templateNavy;
   String _cardDensity = densityStandard;
   String _role = roleMember;
@@ -62,9 +73,13 @@ class SecurityService extends ChangeNotifier {
   DateTime _lastActivity = DateTime.now();
   Timer? _idleTimer;
 
-  bool get isLocked => _isLocked && _lockEnabled;
+  bool get isLocked => _isLocked;
   bool get privacyMaskEnabled => _privacyMaskEnabled;
   bool get lockEnabled => _lockEnabled;
+  bool get shakeToQrEnabled => _shakeToQrEnabled;
+  String get shakeSensitivity => _shakeSensitivity;
+  bool get flipToLockEnabled => _flipToLockEnabled;
+  int get flipLockDelaySec => _flipLockDelaySec;
   String get themeTemplate => _themeTemplate;
   String get cardDensity => _cardDensity;
   String get role => _role;
@@ -165,6 +180,14 @@ class SecurityService extends ChangeNotifier {
         }
         _myCardImagePath = (data['myCardImagePath'] ?? '') as String;
         _lockEnabled = (data['lockEnabled'] ?? true) as bool;
+        _shakeToQrEnabled = (data['shakeToQrEnabled'] ?? false) as bool;
+        final sens = (data['shakeSensitivity'] ?? shakeSensNormal) as String;
+        if ([shakeSensNormal, shakeSensFirm].contains(sens)) {
+          _shakeSensitivity = sens;
+        }
+        _flipToLockEnabled = (data['flipToLockEnabled'] ?? false) as bool;
+        final delay = (data['flipLockDelaySec'] ?? 0) as int;
+        _flipLockDelaySec = delay == 2 ? 2 : 0;
         _updateManifestUrl = (data['updateManifestUrl'] ?? '') as String;
         _ollamaEndpoint = (data['ollamaEndpoint'] ?? '') as String;
         _syncEndpoint = (data['syncEndpoint'] ?? '') as String;
@@ -191,6 +214,10 @@ class SecurityService extends ChangeNotifier {
       'role': _role,
       'myCardImagePath': _myCardImagePath,
       'lockEnabled': _lockEnabled,
+      'shakeToQrEnabled': _shakeToQrEnabled,
+      'shakeSensitivity': _shakeSensitivity,
+      'flipToLockEnabled': _flipToLockEnabled,
+      'flipLockDelaySec': _flipLockDelaySec,
       'updateManifestUrl': _updateManifestUrl,
       'ollamaEndpoint': _ollamaEndpoint,
       'syncEndpoint': _syncEndpoint,
@@ -243,6 +270,10 @@ class SecurityService extends ChangeNotifier {
     required String themeTemplate,
     required String role,
     required bool lockEnabled,
+    required bool shakeToQrEnabled,
+    required String shakeSensitivity,
+    required bool flipToLockEnabled,
+    required int flipLockDelaySec,
     required int backupIntervalDays,
     required String updateManifestUrl,
     required String ollamaEndpoint,
@@ -256,6 +287,13 @@ class SecurityService extends ChangeNotifier {
     _themeTemplate = themeTemplate;
     _role = role;
     _lockEnabled = lockEnabled;
+    _shakeToQrEnabled = shakeToQrEnabled;
+    _shakeSensitivity =
+        [shakeSensNormal, shakeSensFirm].contains(shakeSensitivity)
+            ? shakeSensitivity
+            : shakeSensNormal;
+    _flipToLockEnabled = flipToLockEnabled;
+    _flipLockDelaySec = flipLockDelaySec == 2 ? 2 : 0;
     _backupIntervalDays = backupIntervalDays;
     _updateManifestUrl = updateManifestUrl.trim();
     _ollamaEndpoint = ollamaEndpoint.trim();
@@ -292,8 +330,9 @@ class SecurityService extends ChangeNotifier {
     }
   }
 
-  void lockNow() {
-    if (!_lockEnabled) return;
+  void lockNow({bool force = false}) {
+    if (!_lockEnabled && !force) return;
+    if (_isLocked) return;
     _isLocked = true;
     notifyListeners();
   }

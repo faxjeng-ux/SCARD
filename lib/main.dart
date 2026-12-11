@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'screens/lock_screen.dart';
 import 'screens/main_shell.dart';
+import 'screens/my_qr_screen.dart';
+import 'services/motion_shortcut_service.dart';
 import 'services/security_service.dart';
 
 void main() async {
@@ -18,23 +20,56 @@ class SCardApp extends StatefulWidget {
 
 class _SCardAppState extends State<SCardApp> with WidgetsBindingObserver {
   final _security = SecurityService.instance;
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  bool _isQuickQrOpen = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _security.addListener(_onSecurityChanged);
+    MotionShortcutService.instance.configure(
+      onShakeTriggered: _handleShakeShortcut,
+      onFlipLockTriggered: _handleFlipLock,
+    );
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _security.removeListener(_onSecurityChanged);
+    MotionShortcutService.instance.dispose();
     super.dispose();
   }
 
   void _onSecurityChanged() {
+    MotionShortcutService.instance.syncState();
     if (mounted) setState(() {});
+  }
+
+  void _handleShakeShortcut() {
+    if (_security.isLocked) return;
+    final nav = _navigatorKey.currentState;
+    if (nav == null) return;
+    if (_isQuickQrOpen) {
+      if (nav.canPop()) nav.pop();
+      return;
+    }
+    _isQuickQrOpen = true;
+    nav
+        .push(MaterialPageRoute(builder: (_) => const MyQrScreen()))
+        .whenComplete(() {
+      _isQuickQrOpen = false;
+    });
+  }
+
+  void _handleFlipLock() {
+    if (_isQuickQrOpen) {
+      final nav = _navigatorKey.currentState;
+      if (nav != null && nav.canPop()) nav.pop();
+      _isQuickQrOpen = false;
+    }
+    _security.lockNow(force: true);
   }
 
   @override
@@ -42,8 +77,10 @@ class _SCardAppState extends State<SCardApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _security.recordActivity();
+      MotionShortcutService.instance.setAppResumed(false);
     } else if (state == AppLifecycleState.resumed) {
       _security.checkIdleTimeout();
+      MotionShortcutService.instance.setAppResumed(true);
     }
   }
 
@@ -124,6 +161,7 @@ class _SCardAppState extends State<SCardApp> with WidgetsBindingObserver {
     return Listener(
       onPointerDown: (_) => _security.recordActivity(),
       child: MaterialApp(
+        navigatorKey: _navigatorKey,
         title: 'S-CARD 崇瑋名片通',
         debugShowCheckedModeBanner: false,
         theme: _buildTheme(_security.themeTemplate),
