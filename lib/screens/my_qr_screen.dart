@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:screen_brightness/screen_brightness.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/business_card.dart';
 import '../services/security_service.dart';
@@ -239,6 +240,9 @@ class _MyQrScreenState extends State<MyQrScreen> {
   }
 
   void _openFullScreenQr(BusinessCard card, String vcardData) {
+    ScreenBrightness()
+        .setApplicationScreenBrightness(0.95)
+        .catchError((_) {});
     showDialog(
       context: context,
       builder: (ctx) => Dialog.fullscreen(
@@ -289,7 +293,9 @@ class _MyQrScreenState extends State<MyQrScreen> {
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      ScreenBrightness().resetApplicationScreenBrightness().catchError((_) {});
+    });
   }
 
   @override

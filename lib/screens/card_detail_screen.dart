@@ -14,6 +14,7 @@ import '../services/ocr_service.dart';
 import '../services/security_service.dart';
 import '../services/vcard_service.dart';
 import '../widgets/watermark_overlay.dart';
+import 'card_fullscreen_viewer.dart';
 import 'my_qr_screen.dart';
 
 class CardDetailScreen extends StatefulWidget {
@@ -38,6 +39,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
   late String _country;
   late List<String> _tags;
   List<String> _knownTags = [];
+  List<BusinessCard> _companyPeers = [];
   late String _frontImagePath;
   late String _backImagePath;
   late String _avatarPath;
@@ -84,6 +86,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
     _addressCtrl = TextEditingController(text: c.address);
     _notesCtrl = TextEditingController(text: c.notes);
     _loadKnownTags();
+    _loadCompanyPeers();
   }
 
   @override
@@ -105,6 +108,12 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
   Future<void> _loadKnownTags() async {
     final used = await DatabaseService.instance.getAllUsedTags(limit: 12);
     if (mounted) setState(() => _knownTags = used);
+  }
+
+  Future<void> _loadCompanyPeers() async {
+    if (widget.isNew || widget.card.company.trim().isEmpty) return;
+    final peers = await DatabaseService.instance.getCompanyColleagues(widget.card);
+    if (mounted) setState(() => _companyPeers = peers);
   }
 
   void _applyCardToControllers(BusinessCard c) {
@@ -504,12 +513,22 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
 
   void _showShareSheet() {
     final card = _buildCardFromForm();
+    bool includePrivateNotes = false;
     showModalBottomSheet(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (card.notes.trim().isNotEmpty)
+                SwitchListTile(
+                  dense: true,
+                  title: const Text('轉傳時包含我的私人備註'),
+                  subtitle: const Text('預設關閉，避免內部筆記或議價紀錄流出'),
+                  value: includePrivateNotes,
+                  onChanged: (v) => setSheetState(() => includePrivateNotes = v),
+                ),
             ListTile(
               leading: const Icon(Icons.qr_code_2),
               title: const Text('顯示名片 QR Code'),
@@ -532,7 +551,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
               onTap: () async {
                 Navigator.pop(ctx);
                 if (await _confirmCompanyShare()) {
-                  await VCardService.exportAndShare(card);
+                  await VCardService.exportAndShare(card, includeNotes: includePrivateNotes);
                 }
               },
             ),
@@ -542,12 +561,13 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
               onTap: () async {
                 Navigator.pop(ctx);
                 if (await _confirmCompanyShare()) {
-                  await VCardService.shareTextOnly(card);
+                  await VCardService.shareTextOnly(card, includeNotes: includePrivateNotes);
                 }
               },
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -630,23 +650,55 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                 ),
                 const SizedBox(width: 14),
                 Expanded(
-                  child: hasImage
-                      ? ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: Image.file(
-                            File(activePath),
-                            height: 140,
-                            fit: BoxFit.contain,
-                          ),
-                        )
-                      : Container(
-                          height: 110,
-                          decoration: BoxDecoration(
-                            color: Colors.grey.shade100,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: const Center(child: Text('無名片影像')),
+                  child: GestureDetector(
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => CardFullscreenViewer(
+                          card: _buildCardFromForm(),
+                          initialBack: _showBackSide,
                         ),
+                      ),
+                    ),
+                    child: hasImage
+                        ? Stack(
+                            alignment: Alignment.bottomRight,
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Image.file(
+                                  File(activePath),
+                                  height: 140,
+                                  width: double.infinity,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                              Container(
+                                margin: const EdgeInsets.all(6),
+                                padding: const EdgeInsets.all(4),
+                                decoration: BoxDecoration(
+                                  color: Colors.black54,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Icon(
+                                  Icons.fullscreen,
+                                  color: Colors.white,
+                                  size: 16,
+                                ),
+                              ),
+                            ],
+                          )
+                        : Container(
+                            height: 110,
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade100,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Center(
+                              child: Text('無名片影像（點此橫向全螢幕檢視）'),
+                            ),
+                          ),
+                  ),
                 ),
               ],
             ),
@@ -825,6 +877,66 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                     child: SelectableText(_rawText),
                   ),
                 ],
+              ),
+            ],
+            if (_companyPeers.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Card(
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: Colors.grey.shade300),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+                      child: Text(
+                        '同公司其他聯絡人 (${_companyPeers.length})',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13.5,
+                          color: Color(0xFF0D2B4E),
+                        ),
+                      ),
+                    ),
+                    ..._companyPeers.map((peer) => ListTile(
+                          dense: true,
+                          leading: CircleAvatar(
+                            radius: 16,
+                            backgroundColor: const Color(0xFFE6EEF8),
+                            child: Text(
+                              BusinessCard.monogram(peer.name),
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF0D2B4E),
+                              ),
+                            ),
+                          ),
+                          title: Text(
+                            peer.name.isEmpty ? '未命名聯絡人' : peer.name,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            [peer.department, peer.title, peer.plantBadge]
+                                .where((s) => s.isNotEmpty)
+                                .join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: const Icon(Icons.chevron_right, size: 18),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  CardDetailScreen(card: peer, isNew: false),
+                            ),
+                          ),
+                        )),
+                  ],
+                ),
               ),
             ],
             if (widget.card.auditLog.isNotEmpty) ...[

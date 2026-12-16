@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
+import 'screens/card_fullscreen_viewer.dart';
 import 'screens/lock_screen.dart';
 import 'screens/main_shell.dart';
-import 'screens/my_qr_screen.dart';
 import 'services/motion_shortcut_service.dart';
 import 'services/security_service.dart';
 
@@ -28,6 +28,7 @@ class _SCardAppState extends State<SCardApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _security.addListener(_onSecurityChanged);
+    _security.initPlatformSecurityChannel(_handleIosScreenshot);
     MotionShortcutService.instance.configure(
       onShakeTriggered: _handleShakeShortcut,
       onFlipLockTriggered: _handleFlipLock,
@@ -47,6 +48,32 @@ class _SCardAppState extends State<SCardApp> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  void _handleIosScreenshot() {
+    final ctx = _navigatorKey.currentContext;
+    if (ctx == null) return;
+    showDialog(
+      context: ctx,
+      builder: (dlgCtx) => AlertDialog(
+        icon: const Icon(
+          Icons.warning_amber_rounded,
+          color: Color(0xFFDC2626),
+          size: 40,
+        ),
+        title: const Text('資安警示：偵測到螢幕截圖'),
+        content: Text(
+          '崇瑋企業名片資料受 NDA 保密規範保護，嚴禁私自截圖外流。\n\n'
+          '本次操作人員（${_security.employeeEmail.isNotEmpty ? _security.employeeEmail : _security.employeeName}）與時間已寫入稽核紀錄。',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(dlgCtx),
+            child: const Text('我已了解'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _handleShakeShortcut() {
     if (_security.isLocked) return;
     final nav = _navigatorKey.currentState;
@@ -57,7 +84,7 @@ class _SCardAppState extends State<SCardApp> with WidgetsBindingObserver {
     }
     _isQuickQrOpen = true;
     nav
-        .push(MaterialPageRoute(builder: (_) => const MyQrScreen()))
+        .push(MaterialPageRoute(builder: (_) => const QuickMyCardScreen()))
         .whenComplete(() {
       _isQuickQrOpen = false;
     });
@@ -79,6 +106,7 @@ class _SCardAppState extends State<SCardApp> with WidgetsBindingObserver {
       _security.recordActivity();
       MotionShortcutService.instance.setAppResumed(false);
     } else if (state == AppLifecycleState.resumed) {
+      _security.checkTimeIntegrity();
       _security.checkIdleTimeout();
       MotionShortcutService.instance.setAppResumed(true);
     }

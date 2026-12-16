@@ -263,4 +263,25 @@ class DatabaseService {
     );
     return rows.map(BusinessCard.fromMap).toList();
   }
+
+  Future<List<BusinessCard>> getCompanyColleagues(
+    BusinessCard card, {
+    int limit = 10,
+  }) async {
+    final comp = card.company.trim().toLowerCase();
+    if (comp.isEmpty) return [];
+    final db = await database;
+    final where = card.id != null
+        ? 'LOWER(TRIM(company)) = ? AND id != ?'
+        : 'LOWER(TRIM(company)) = ?';
+    final args = card.id != null ? [comp, card.id] : [comp];
+    final rows = await db.query(
+      'cards',
+      where: where,
+      whereArgs: args,
+      orderBy: 'name ASC',
+      limit: limit,
+    );
+    return rows.map(BusinessCard.fromMap).toList();
+  }
 }

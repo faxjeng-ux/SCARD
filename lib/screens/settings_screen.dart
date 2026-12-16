@@ -24,6 +24,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _updateUrlCtrl;
   late final TextEditingController _ollamaCtrl;
   late final TextEditingController _syncCtrl;
+  late final TextEditingController _adminCodeCtrl;
   late String _selectedRole;
   late String _selectedPlant;
   late String _selectedTemplate;
@@ -48,6 +49,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _updateUrlCtrl = TextEditingController(text: _security.updateManifestUrl);
     _ollamaCtrl = TextEditingController(text: _security.ollamaEndpoint);
     _syncCtrl = TextEditingController(text: _security.syncEndpoint);
+    _adminCodeCtrl = TextEditingController(text: _security.adminPasscode);
     _selectedRole = _security.role;
     _selectedPlant = BusinessCard.swicoPlants.contains(_security.employeePlant)
         ? _security.employeePlant
@@ -82,6 +84,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _updateUrlCtrl.dispose();
     _ollamaCtrl.dispose();
     _syncCtrl.dispose();
+    _adminCodeCtrl.dispose();
     super.dispose();
   }
 
@@ -111,6 +114,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       updateManifestUrl: _updateUrlCtrl.text,
       ollamaEndpoint: _ollamaCtrl.text,
       syncEndpoint: _syncCtrl.text,
+      adminPasscode: _adminCodeCtrl.text,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -131,7 +135,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           obscureText: true,
           autofocus: true,
           decoration: InputDecoration(
-            labelText: isRestore ? '請輸入匯出時設定的密碼' : '留空則僅壓縮不加密',
+            labelText: isRestore ? '請輸入匯出時設定的密碼' : '建議 8 碼以上（AES-256-GCM），留空則僅壓縮',
           ),
         ),
         actions: [
@@ -172,15 +176,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final result = await FilePicker.platform.pickFiles(type: FileType.any);
       if (result == null || result.files.single.path == null) return;
       final path = result.files.single.path!;
-      final lower = path.toLowerCase();
-      if (!lower.endsWith('.scard') && !lower.endsWith('.json')) {
+      final file = File(path);
+      if (!await BackupService.isValidBackupFile(file)) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('請選擇 .scard 或 .json 備份檔')),
+          const SnackBar(content: Text('這不是有效的 S-CARD 備份檔（支援 .scard / .json 或無副檔名備份）')),
         );
         return;
       }
-      await _restoreFile(File(path));
+      await _restoreFile(file);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -540,8 +544,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Text('系統管理員（全廠管理與更新設定）'),
               ),
             ],
-            onChanged: (v) {
-              if (v != null) setState(() => _selectedRole = v);
+            onChanged: (v) async {
+              if (v == null || v == _selectedRole) return;
+              final needsAuth = _security.role == SecurityService.roleMember &&
+                  v != SecurityService.roleMember;
+              if (needsAuth) {
+                final codeCtrl = TextEditingController();
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('輸入管理員授權碼'),
+                    content: TextField(
+                      controller: codeCtrl,
+                      obscureText: true,
+                      autofocus: true,
+                      decoration: const InputDecoration(
+                        labelText: '切換主管或管理員角色需驗證授權碼',
+                      ),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(
+                          ctx,
+                          _security.verifyAdminPasscode(codeCtrl.text),
+                        ),
+                        child: const Text('驗證切換'),
+                      ),
+                    ],
+                  ),
+                );
+                codeCtrl.dispose();
+                if (ok != true) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('授權碼錯誤，維持一般成員權限')),
+                    );
+                  }
+                  return;
+                }
+              }
+              if (mounted) setState(() => _selectedRole = v);
             },
           ),
           const SizedBox(height: 10),
@@ -551,6 +597,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               labelText: '公司中央同步 API 位址（選填，預設使用加密封包協作）',
             ),
           ),
+          if (_selectedRole == SecurityService.roleAdmin) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _adminCodeCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: '管理員角色授權碼（預設 SWICO2026）',
+              ),
+            ),
+          ],
           const Divider(height: 24),
           const Text(
             '週期備份與還原',
@@ -609,6 +665,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               );
             }),
+          ],
+          if (_security.securityEvents.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            ExpansionTile(
+              title: Text('▶ 資安稽核紀錄 (${_security.securityEvents.length})'),
+              children: _security.securityEvents
+                  .map(
+                    (e) => ListTile(
+                      dense: true,
+                      leading: const Icon(
+                        Icons.security_outlined,
+                        size: 18,
+                        color: Color(0xFFDC2626),
+                      ),
+                      title: Text(e, style: const TextStyle(fontSize: 12.5)),
+                    ),
+                  )
+                  .toList(),
+            ),
           ],
           const SizedBox(height: 20),
           FilledButton(

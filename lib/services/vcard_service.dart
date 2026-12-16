@@ -8,23 +8,32 @@ import 'package:share_plus/share_plus.dart';
 import '../models/business_card.dart';
 
 class VCardService {
-  static Future<void> exportAndShare(BusinessCard card) async {
+  static Future<void> exportAndShare(
+    BusinessCard card, {
+    bool includeNotes = false,
+  }) async {
     final dir = await getTemporaryDirectory();
     final safeName = (card.name.isEmpty ? 'contact' : card.name)
         .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     final file = File(p.join(dir.path, '$safeName.vcf'));
-    await file.writeAsString(card.toVCard(), encoding: utf8);
+    await file.writeAsString(
+      card.toVCard(includeNotes: includeNotes),
+      encoding: utf8,
+    );
 
     await Share.shareXFiles(
       [XFile(file.path, mimeType: 'text/vcard')],
-      text: card.toLineShareText(),
+      text: card.toLineShareText(includeNotes: includeNotes),
       subject: '${card.name} 的名片資訊',
     );
   }
 
-  static Future<void> shareTextOnly(BusinessCard card) async {
+  static Future<void> shareTextOnly(
+    BusinessCard card, {
+    bool includeNotes = false,
+  }) async {
     await Share.share(
-      card.toLineShareText(),
+      card.toLineShareText(includeNotes: includeNotes),
       subject: '${card.name} 的名片資訊',
     );
   }

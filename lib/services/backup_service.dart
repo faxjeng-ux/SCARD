@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'package:cryptography/cryptography.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -23,6 +24,8 @@ class BackupRestoreResult {
 
 class BackupService {
   static const String _formatV3 = 'SCARD_BACKUP_V3';
+  static const String _formatV4 = 'SCARD_BACKUP_V4';
+  static const int _pbkdf2Iterations = 100000;
 
   static Future<Directory> _backupDir() async {
     final appDir = await getApplicationDocumentsDirectory();
@@ -53,18 +56,35 @@ class BackupService {
     return file;
   }
 
-  /// 讀取檔案是否為加密保護的備份檔
-  static Future<bool> isEncryptedFile(File file) async {
+  /// 檢查檔案內容是否為有效的 S-CARD 備份檔（不依賴副檔名，支援雲端/Zalo 轉存無副檔名檔案）
+  static Future<bool> isValidBackupFile(File file) async {
     try {
       final raw = await file.readAsString(encoding: utf8);
-      final data = jsonDecode(raw) as Map<String, dynamic>;
-      return data['format'] == _formatV3 && (data['encrypted'] == true);
+      final trimmed = raw.trimLeft();
+      if (!trimmed.startsWith('{')) return false;
+      final data = jsonDecode(trimmed);
+      if (data is! Map<String, dynamic>) return false;
+      final fmt = data['format'];
+      return fmt == _formatV4 || fmt == _formatV3 || data['cards'] is List;
     } catch (_) {
       return false;
     }
   }
 
-  /// 建立完整加密壓縮備份檔（打包正面、背面、頭像三種圖片，支援跨 Android/iOS 還原）
+  /// 讀取檔案是否為加密保護的備份檔
+  static Future<bool> isEncryptedFile(File file) async {
+    try {
+      final raw = await file.readAsString(encoding: utf8);
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final fmt = data['format'];
+      return (fmt == _formatV4 || fmt == _formatV3) &&
+          (data['encrypted'] == true);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 建立完整企業級加密壓縮備份檔（V4：PBKDF2-HMAC-SHA256 + AES-256-GCM，打包正面、背面、頭像三種圖片）
   static Future<File> createBackupFile({
     bool includeImages = true,
     String prefix = 'manual',
@@ -91,7 +111,7 @@ class BackupService {
 
     final innerPayload = {
       'app': 'S-CARD',
-      'version': 3,
+      'version': 4,
       'exported_at': DateTime.now().toIso8601String(),
       'count': exportedList.length,
       'cards': exportedList,
@@ -103,18 +123,37 @@ class BackupService {
 
     final pwd = (password ?? '').trim();
     final isEncrypted = pwd.isNotEmpty;
-    final salt = isEncrypted ? _randomSalt(16) : Uint8List(0);
-    final finalBytes = isEncrypted
-        ? _xorKeystream(Uint8List.fromList(compressed), pwd, salt)
-        : compressed;
 
-    final envelope = {
-      'format': _formatV3,
-      'encrypted': isEncrypted,
-      'salt': isEncrypted ? base64Encode(salt) : '',
-      'checksum': checksum,
-      'payload': base64Encode(finalBytes),
-    };
+    Map<String, dynamic> envelope;
+    if (isEncrypted) {
+      final salt = _randomBytes(16);
+      final secretKey = await _deriveKey(pwd, salt, _pbkdf2Iterations);
+      final aesGcm = AesGcm.with256bits();
+      final nonce = _randomBytes(12);
+      final box = await aesGcm.encrypt(
+        compressed,
+        secretKey: secretKey,
+        nonce: nonce,
+      );
+      envelope = {
+        'format': _formatV4,
+        'encrypted': true,
+        'kdf': 'PBKDF2-SHA256',
+        'iterations': _pbkdf2Iterations,
+        'salt': base64Encode(salt),
+        'nonce': base64Encode(box.nonce),
+        'mac': base64Encode(box.mac.bytes),
+        'checksum': checksum,
+        'payload': base64Encode(box.cipherText),
+      };
+    } else {
+      envelope = {
+        'format': _formatV4,
+        'encrypted': false,
+        'checksum': checksum,
+        'payload': base64Encode(compressed),
+      };
+    }
 
     final dir = await _backupDir();
     final now = DateTime.now();
@@ -153,16 +192,61 @@ class BackupService {
     return files;
   }
 
-  /// 從 .scard 或舊版 .json 備份檔還原名片與三種圖片至本機資料庫
+  /// 從 .scard (V4 AES-256-GCM / V3) 或舊版 .json 備份檔還原名片與三種圖片至本機資料庫
   static Future<BackupRestoreResult> restoreFromFile(
     File file, {
     String? password,
   }) async {
     final content = await file.readAsString(encoding: utf8);
     final root = jsonDecode(content) as Map<String, dynamic>;
+    final fmt = root['format'];
 
     Map<String, dynamic> data;
-    if (root['format'] == _formatV3) {
+    if (fmt == _formatV4) {
+      final isEncrypted = root['encrypted'] == true;
+      final expectedChecksum = (root['checksum'] ?? '') as String;
+      final payloadB64 = (root['payload'] ?? '') as String;
+      if (payloadB64.isEmpty) {
+        throw const FormatException('備份檔內容為空或已損毀');
+      }
+      List<int> compressedBytes;
+      if (isEncrypted) {
+        final pwd = (password ?? '').trim();
+        if (pwd.isEmpty) {
+          throw const FormatException('此備份檔受 AES-256 密碼保護，請輸入還原密碼');
+        }
+        final salt = base64Decode((root['salt'] ?? '') as String);
+        final nonce = base64Decode((root['nonce'] ?? '') as String);
+        final macBytes = base64Decode((root['mac'] ?? '') as String);
+        final iterations = (root['iterations'] ?? _pbkdf2Iterations) as int;
+        final cipherText = base64Decode(payloadB64);
+
+        try {
+          final secretKey = await _deriveKey(pwd, salt, iterations);
+          final aesGcm = AesGcm.with256bits();
+          compressedBytes = await aesGcm.decrypt(
+            SecretBox(cipherText, nonce: nonce, mac: Mac(macBytes)),
+            secretKey: secretKey,
+          );
+        } catch (_) {
+          throw const FormatException('備份密碼錯誤或檔案已遭竄改');
+        }
+      } else {
+        compressedBytes = base64Decode(payloadB64);
+      }
+
+      List<int> decompressed;
+      try {
+        decompressed = gzip.decode(compressedBytes);
+      } catch (_) {
+        throw const FormatException('備份檔案已損毀（解壓失敗）');
+      }
+      if (expectedChecksum.isNotEmpty &&
+          _fnv1a64Hex(decompressed) != expectedChecksum) {
+        throw const FormatException('備份檔案校驗碼不符，可能已損毀');
+      }
+      data = jsonDecode(utf8.decode(decompressed)) as Map<String, dynamic>;
+    } else if (fmt == _formatV3) {
       final isEncrypted = root['encrypted'] == true;
       final expectedChecksum = (root['checksum'] ?? '') as String;
       final payloadB64 = (root['payload'] ?? '') as String;
@@ -246,6 +330,22 @@ class BackupService {
     );
   }
 
+  static Future<SecretKey> _deriveKey(
+    String password,
+    List<int> salt,
+    int iterations,
+  ) {
+    final pbkdf2 = Pbkdf2(
+      macAlgorithm: Hmac.sha256(),
+      iterations: iterations,
+      bits: 256,
+    );
+    return pbkdf2.deriveKey(
+      secretKey: SecretKey(utf8.encode(password)),
+      nonce: salt,
+    );
+  }
+
   static Future<String?> _encodeFileIfExists(String path) async {
     if (path.isEmpty) return null;
     final file = File(path);
@@ -279,7 +379,7 @@ class BackupService {
     }
   }
 
-  static Uint8List _randomSalt(int length) {
+  static Uint8List _randomBytes(int length) {
     final rng = Random.secure();
     return Uint8List.fromList(List<int>.generate(length, (_) => rng.nextInt(256)));
   }

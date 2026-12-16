@@ -168,16 +168,18 @@ class _TeamScreenState extends State<TeamScreen> {
               tooltip: '離職交接／批次移轉',
               onPressed: _openHandoverDialog,
             ),
-          IconButton(
-            icon: const Icon(Icons.backup_outlined),
-            tooltip: '匯出團隊加密封包 (.scard)',
-            onPressed: () => BackupService.exportAndShareBackup(),
-          ),
-          IconButton(
-            icon: const Icon(Icons.share_outlined),
-            tooltip: '分享團隊名片至 LINE',
-            onPressed: _shareTeamBatch,
-          ),
+          if (_security.canBatchExport) ...[
+            IconButton(
+              icon: const Icon(Icons.backup_outlined),
+              tooltip: '匯出團隊加密封包 (.scard)',
+              onPressed: () => BackupService.exportAndShareBackup(),
+            ),
+            IconButton(
+              icon: const Icon(Icons.share_outlined),
+              tooltip: '分享團隊名片至 LINE',
+              onPressed: _shareTeamBatch,
+            ),
+          ],
         ],
       ),
       body: Column(

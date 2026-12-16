@@ -9,6 +9,7 @@ import '../services/security_service.dart';
 import '../services/update_service.dart';
 import '../services/vcard_service.dart';
 import 'card_detail_screen.dart';
+import 'card_fullscreen_viewer.dart';
 
 class HomeScreen extends StatefulWidget {
   final VoidCallback onSwitchToScan;
@@ -306,30 +307,38 @@ class _HomeScreenState extends State<HomeScreen> {
                             horizontal: isDense ? 10 : 14,
                             vertical: isDense ? 0 : (isCompact ? 2 : 6),
                           ),
-                          leading: hasAvatar
-                              ? CircleAvatar(
-                                  radius: avatarRadius,
-                                  backgroundImage:
-                                      FileImage(File(card.avatarPath)),
-                                )
-                              : Container(
-                                  width: boxSize,
-                                  height: boxSize,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFE6EEF8),
-                                    borderRadius: BorderRadius.circular(
-                                        isDense ? 8 : 12),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    BusinessCard.monogram(card.name),
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: const Color(0xFF0D2B4E),
-                                      fontSize: isDense ? 11.5 : 13.5,
+                          leading: GestureDetector(
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => CardFullscreenViewer(card: card),
+                              ),
+                            ),
+                            child: hasAvatar
+                                ? CircleAvatar(
+                                    radius: avatarRadius,
+                                    backgroundImage:
+                                        FileImage(File(card.avatarPath)),
+                                  )
+                                : Container(
+                                    width: boxSize,
+                                    height: boxSize,
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFE6EEF8),
+                                      borderRadius: BorderRadius.circular(
+                                          isDense ? 8 : 12),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      BusinessCard.monogram(card.name),
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: const Color(0xFF0D2B4E),
+                                        fontSize: isDense ? 11.5 : 13.5,
+                                      ),
                                     ),
                                   ),
-                                ),
+                          ),
                           title: Row(
                             children: [
                               Expanded(
@@ -428,7 +437,27 @@ class _HomeScreenState extends State<HomeScreen> {
                                     ),
                                   ],
                                 )
-                              : const Icon(Icons.chevron_right, size: 18),
+                              : Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.fullscreen,
+                                        size: 20,
+                                        color: Color(0xFF0D2B4E),
+                                      ),
+                                      tooltip: '橫向全螢幕檢視名片',
+                                      onPressed: () => Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              CardFullscreenViewer(card: card),
+                                        ),
+                                      ),
+                                    ),
+                                    const Icon(Icons.chevron_right, size: 18),
+                                  ],
+                                ),
                           onTap: () async {
                             final changed = await Navigator.push<bool>(
                               context,

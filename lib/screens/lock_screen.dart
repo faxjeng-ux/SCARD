@@ -9,7 +9,7 @@ class LockScreen extends StatefulWidget {
 }
 
 class _LockScreenState extends State<LockScreen> {
-  String _status = '已啟用 15 分鐘閒置資安鎖定';
+  String _status = SecurityService.instance.lockReason;
 
   Future<void> _unlock() async {
     final ok = await SecurityService.instance.authenticateAndUnlock();
@@ -20,6 +20,8 @@ class _LockScreenState extends State<LockScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final tampered = SecurityService.instance.timeTamperDetected;
+
     return Scaffold(
       backgroundColor: const Color(0xFF0D2B4E),
       body: SafeArea(
@@ -29,10 +31,14 @@ class _LockScreenState extends State<LockScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(
-                  Icons.verified_user_outlined,
+                Icon(
+                  tampered
+                      ? Icons.warning_amber_rounded
+                      : Icons.verified_user_outlined,
                   size: 72,
-                  color: Color(0xFFF59E0B),
+                  color: tampered
+                      ? const Color(0xFFEF4444)
+                      : const Color(0xFFF59E0B),
                 ),
                 const SizedBox(height: 20),
                 const Text(
@@ -51,7 +57,10 @@ class _LockScreenState extends State<LockScreen> {
                 const SizedBox(height: 28),
                 Text(
                   _status,
-                  style: const TextStyle(color: Colors.white70),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: tampered ? const Color(0xFFFCA5A5) : Colors.white70,
+                  ),
                 ),
                 const SizedBox(height: 24),
                 FilledButton.icon(
