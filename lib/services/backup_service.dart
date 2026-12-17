@@ -91,7 +91,7 @@ class BackupService {
     String? password,
   }) async {
     final cards = await DatabaseService.instance.getAllCards();
-    final exportedList = >[];
+    final exportedList = [];
 
     for (final card in cards) {
       final map = card.toMap();
