@@ -709,4 +709,3 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 }
-```[cite: 29]
