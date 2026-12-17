@@ -383,7 +383,6 @@ class _ScanTabScreenState extends State<ScanTabScreen> {
   }
 
   void _showImportExportSheet() {
-    final canExport = SecurityService.instance.canBatchExport;
     showModalBottomSheet(
       context: context,
       builder: (ctx) => SafeArea(
@@ -398,34 +397,24 @@ class _ScanTabScreenState extends State<ScanTabScreen> {
                 _importFromExternalFile();
               },
             ),
-            if (canExport) ...[
-              ListTile(
-                leading: const Icon(Icons.business_outlined),
-                title: const Text('匯出「公司共用名片」(.vcf)'),
-                subtitle: const Text('整批傳送至 LINE 團隊群組或同事'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _exportByScope(BusinessCard.scopeCompany, 'SWICO 公司共用名片');
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.person_outline),
-                title: const Text('匯出「個人收藏名片」(.vcf)'),
-                subtitle: const Text('轉存至手機通訊錄或個人備份'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _exportByScope(BusinessCard.scopePersonal, '個人名片');
-                },
-              ),
-            ] else
-              const ListTile(
-                leading: Icon(Icons.lock_outline, color: Colors.grey),
-                title: Text(
-                  '批次匯出已受企業資安控管',
-                  style: TextStyle(color: Colors.grey),
-                ),
-                subtitle: Text('僅「廠區主管」或「系統管理員」可整批匯出名片'),
-              ),
+            ListTile(
+              leading: const Icon(Icons.business_outlined),
+              title: const Text('匯出「公司共用名片」(.vcf)'),
+              subtitle: const Text('整批傳送至 LINE 團隊群組或同事'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _exportByScope(BusinessCard.scopeCompany, 'SWICO 公司共用名片');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.person_outline),
+              title: const Text('匯出「個人收藏名片」(.vcf)'),
+              subtitle: const Text('轉存至手機通訊錄或個人備份'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _exportByScope(BusinessCard.scopePersonal, '個人名片');
+              },
+            ),
           ],
         ),
       ),

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import '../models/business_card.dart';
 import '../services/backup_service.dart';
+import '../services/scard_cloud_sync.dart';
 import '../services/security_service.dart';
 import '../services/update_service.dart';
 
@@ -24,7 +25,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _updateUrlCtrl;
   late final TextEditingController _ollamaCtrl;
   late final TextEditingController _syncCtrl;
-  late final TextEditingController _adminCodeCtrl;
   late String _selectedRole;
   late String _selectedPlant;
   late String _selectedTemplate;
@@ -38,6 +38,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _versionLabel = '載入中...';
   String? _emailError;
   bool _busyBackup = false;
+  bool _busyCloudSync = false;
 
   @override
   void initState() {
@@ -49,7 +50,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _updateUrlCtrl = TextEditingController(text: _security.updateManifestUrl);
     _ollamaCtrl = TextEditingController(text: _security.ollamaEndpoint);
     _syncCtrl = TextEditingController(text: _security.syncEndpoint);
-    _adminCodeCtrl = TextEditingController(text: _security.adminPasscode);
     _selectedRole = _security.role;
     _selectedPlant = BusinessCard.swicoPlants.contains(_security.employeePlant)
         ? _security.employeePlant
@@ -84,7 +84,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _updateUrlCtrl.dispose();
     _ollamaCtrl.dispose();
     _syncCtrl.dispose();
-    _adminCodeCtrl.dispose();
     super.dispose();
   }
 
@@ -114,7 +113,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       updateManifestUrl: _updateUrlCtrl.text,
       ollamaEndpoint: _ollamaCtrl.text,
       syncEndpoint: _syncCtrl.text,
-      adminPasscode: _adminCodeCtrl.text,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -135,7 +133,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           obscureText: true,
           autofocus: true,
           decoration: InputDecoration(
-            labelText: isRestore ? '請輸入匯出時設定的密碼' : '建議 8 碼以上（AES-256-GCM），留空則僅壓縮',
+            labelText: isRestore ? '請輸入匯出時設定的密碼' : '留空則僅壓縮不加密',
           ),
         ),
         actions: [
@@ -217,6 +215,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     } finally {
       if (mounted) setState(() => _busyBackup = false);
+    }
+  }
+
+  Future<void> _pushToCloud() async {
+    final email = _emailCtrl.text.trim();
+    if (email.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('請先填入「SWICO 企業信箱」作為雲端帳號')),
+      );
+      return;
+    }
+    setState(() => _busyCloudSync = true);
+    try {
+      await ScardCloudSync.pushCurrentCards(email: email);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('✅ 已成功推送最新名片與設定檔至雲端')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('雲端推送失敗：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _busyCloudSync = false);
+    }
+  }
+
+  Future<void> _pullFromCloud() async {
+    final email = _emailCtrl.text.trim();
+    if (email.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('請先填入「SWICO 企業信箱」作為雲端帳號')),
+      );
+      return;
+    }
+    setState(() => _busyCloudSync = true);
+    try {
+      final res = await ScardCloudSync.pullAndRestore(email: email);
+      if (!mounted) return;
+      if (res == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('雲端目前尚無此帳號的備份資料')),
+        );
+      } else {
+        await _loadInfo();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '✅ 雲端同步完成：新增 ${res.restored} 張、略過重複 ${res.skipped} 張'
+              '${res.settingsRestored ? "，設定與個人名片已還原" : ""}',
+            ),
+          ),
+        );
+        widget.onProfileSaved?.call();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('雲端拉取失敗：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _busyCloudSync = false);
     }
   }
 
@@ -544,50 +605,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Text('系統管理員（全廠管理與更新設定）'),
               ),
             ],
-            onChanged: (v) async {
-              if (v == null || v == _selectedRole) return;
-              final needsAuth = _security.role == SecurityService.roleMember &&
-                  v != SecurityService.roleMember;
-              if (needsAuth) {
-                final codeCtrl = TextEditingController();
-                final ok = await showDialog<bool>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('輸入管理員授權碼'),
-                    content: TextField(
-                      controller: codeCtrl,
-                      obscureText: true,
-                      autofocus: true,
-                      decoration: const InputDecoration(
-                        labelText: '切換主管或管理員角色需驗證授權碼',
-                      ),
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx, false),
-                        child: const Text('取消'),
-                      ),
-                      FilledButton(
-                        onPressed: () => Navigator.pop(
-                          ctx,
-                          _security.verifyAdminPasscode(codeCtrl.text),
-                        ),
-                        child: const Text('驗證切換'),
-                      ),
-                    ],
-                  ),
-                );
-                codeCtrl.dispose();
-                if (ok != true) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('授權碼錯誤，維持一般成員權限')),
-                    );
-                  }
-                  return;
-                }
-              }
-              if (mounted) setState(() => _selectedRole = v);
+            onChanged: (v) {
+              if (v != null) setState(() => _selectedRole = v);
             },
           ),
           const SizedBox(height: 10),
@@ -597,15 +616,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
               labelText: '公司中央同步 API 位址（選填，預設使用加密封包協作）',
             ),
           ),
-          if (_selectedRole == SecurityService.roleAdmin) ...[
-            const SizedBox(height: 10),
-            TextField(
-              controller: _adminCodeCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: '管理員角色授權碼（預設 SWICO2026）',
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _busyCloudSync ? null : _pushToCloud,
+                  icon: const Icon(Icons.cloud_upload_outlined),
+                  label: const Text('立即推送到雲端'),
+                ),
               ),
-            ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _busyCloudSync ? null : _pullFromCloud,
+                  icon: const Icon(Icons.cloud_download_outlined),
+                  label: const Text('從雲端拉取'),
+                ),
+              ),
+            ],
+          ),
+          if (_busyCloudSync) ...[
+            const SizedBox(height: 8),
+            const LinearProgressIndicator(),
           ],
           const Divider(height: 24),
           const Text(
@@ -666,25 +699,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               );
             }),
           ],
-          if (_security.securityEvents.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            ExpansionTile(
-              title: Text('▶ 資安稽核紀錄 (${_security.securityEvents.length})'),
-              children: _security.securityEvents
-                  .map(
-                    (e) => ListTile(
-                      dense: true,
-                      leading: const Icon(
-                        Icons.security_outlined,
-                        size: 18,
-                        color: Color(0xFFDC2626),
-                      ),
-                      title: Text(e, style: const TextStyle(fontSize: 12.5)),
-                    ),
-                  )
-                  .toList(),
-            ),
-          ],
           const SizedBox(height: 20),
           FilledButton(
             onPressed: _save,
@@ -695,3 +709,4 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 }
+```[cite: 29]

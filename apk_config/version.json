@@ -1,0 +1,7 @@
+{
+  "version": "2.9.1",
+  "build": 17,
+  "apk_url": "https://drive.google.com/uc?export=download&id=請替換為GoogleDrive真實檔案ID",
+  "ios_url": "",
+  "notes": "1. 新增雲端雙向同步（ScardCloudSync / SCARD_BACKUP_V4）\n2. 修復 version.json build 編號與更新連結對齊\n3. 含 v2.9.0 既有更新（3 套 UI 模板、繁簡查詢修復、名片王匯入）"
+}

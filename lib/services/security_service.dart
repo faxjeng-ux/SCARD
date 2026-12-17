@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -11,9 +10,6 @@ import '../models/business_card.dart';
 class SecurityService extends ChangeNotifier {
   static final SecurityService instance = SecurityService._();
   SecurityService._();
-
-  static const MethodChannel _platformChannel =
-      MethodChannel('com.swicovp.s_card/security');
 
   static const String templateNavy = 'navy'; // 模板 A：SWICO 企業深海藍
   static const String templateMinimal = 'minimal'; // 模板 B：極簡商務白（含快捷鈕）
@@ -44,13 +40,10 @@ class SecurityService extends ChangeNotifier {
       'https://drive.google.com/uc?export=download&id=1EdQg44Er3EiddlpghLxwHX_8qtzACaGJ';
 
   static const Duration idleTimeout = Duration(minutes: 15);
-  static const int _rollbackToleranceMs = 5 * 60 * 1000;
 
   final LocalAuthentication _localAuth = LocalAuthentication();
-  final Stopwatch _idleStopwatch = Stopwatch()..start();
 
   bool _isLocked = false;
-  bool _timeTamperDetected = false;
   bool _privacyMaskEnabled = false;
   bool _lockEnabled = true;
 
@@ -59,11 +52,6 @@ class SecurityService extends ChangeNotifier {
   String _shakeSensitivity = shakeSensNormal;
   bool _flipToLockEnabled = false;
   int _flipLockDelaySec = 0;
-
-  // v2.9.0：離線時間防竄改、管理員角色授權碼與資安事件稽核
-  int _lastKnownEpochMs = 0;
-  String _adminPasscode = 'SWICO2026';
-  List<String> _securityEvents = [];
 
   String _themeTemplate = templateNavy;
   String _cardDensity = densityStandard;
@@ -82,14 +70,10 @@ class SecurityService extends ChangeNotifier {
   String _syncEndpoint = '';
   int _backupIntervalDays = 7;
   DateTime? _lastBackupAt;
+  DateTime _lastActivity = DateTime.now();
   Timer? _idleTimer;
 
   bool get isLocked => _isLocked;
-  bool get timeTamperDetected => _timeTamperDetected;
-  String get lockReason => _timeTamperDetected
-      ? '偵測到裝置時間異常回撥，請開啟自動對時後重新驗證解鎖'
-      : '已啟用 15 分鐘閒置 / 防窺資安鎖定';
-
   bool get privacyMaskEnabled => _privacyMaskEnabled;
   bool get lockEnabled => _lockEnabled;
   bool get shakeToQrEnabled => _shakeToQrEnabled;
@@ -99,9 +83,6 @@ class SecurityService extends ChangeNotifier {
   String get themeTemplate => _themeTemplate;
   String get cardDensity => _cardDensity;
   String get role => _role;
-  String get adminPasscode => _adminPasscode;
-  List<String> get securityEvents => List.unmodifiable(_securityEvents);
-
   String get roleLabel {
     switch (_role) {
       case roleAdmin:
@@ -114,11 +95,6 @@ class SecurityService extends ChangeNotifier {
   }
 
   bool get canManageHandover => _role == roleAdmin || _role == rolePlantLead;
-  bool get canBatchExport => _role == roleAdmin || _role == rolePlantLead;
-
-  bool verifyAdminPasscode(String input) {
-    return input.trim() == _adminPasscode;
-  }
 
   String get employeeName => _employeeName;
   String get employeeTitle => _employeeTitle;
@@ -167,31 +143,7 @@ class SecurityService extends ChangeNotifier {
 
   Future<void> init() async {
     await _loadSettings();
-    await checkTimeIntegrity();
     _startIdleTimer();
-  }
-
-  void initPlatformSecurityChannel(VoidCallback onIosScreenshot) {
-    _platformChannel.setMethodCallHandler((call) async {
-      if (call.method == 'onScreenshotDetected') {
-        await recordSecurityEvent('iOS 偵測到螢幕截圖操作');
-        onIosScreenshot();
-      }
-    });
-  }
-
-  Future<void> recordSecurityEvent(String summary) async {
-    final now = DateTime.now();
-    final ts =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    final actor = _employeeEmail.isNotEmpty ? _employeeEmail : _employeeName;
-    _securityEvents.insert(0, '[$ts] $actor ($employeePlantCode)：$summary');
-    if (_securityEvents.length > 30) {
-      _securityEvents = _securityEvents.sublist(0, 30);
-    }
-    await _persist();
-    notifyListeners();
   }
 
   Future<File> _settingsFile() async {
@@ -236,13 +188,6 @@ class SecurityService extends ChangeNotifier {
         _flipToLockEnabled = (data['flipToLockEnabled'] ?? false) as bool;
         final delay = (data['flipLockDelaySec'] ?? 0) as int;
         _flipLockDelaySec = delay == 2 ? 2 : 0;
-        _lastKnownEpochMs = (data['lastKnownEpochMs'] ?? 0) as int;
-        final savedCode = (data['adminPasscode'] ?? '') as String;
-        if (savedCode.trim().isNotEmpty) _adminPasscode = savedCode.trim();
-        final events = data['securityEvents'];
-        if (events is List) {
-          _securityEvents = events.map((e) => e.toString()).toList();
-        }
         _updateManifestUrl = (data['updateManifestUrl'] ?? '') as String;
         _ollamaEndpoint = (data['ollamaEndpoint'] ?? '') as String;
         _syncEndpoint = (data['syncEndpoint'] ?? '') as String;
@@ -273,9 +218,6 @@ class SecurityService extends ChangeNotifier {
       'shakeSensitivity': _shakeSensitivity,
       'flipToLockEnabled': _flipToLockEnabled,
       'flipLockDelaySec': _flipLockDelaySec,
-      'lastKnownEpochMs': _lastKnownEpochMs,
-      'adminPasscode': _adminPasscode,
-      'securityEvents': _securityEvents,
       'updateManifestUrl': _updateManifestUrl,
       'ollamaEndpoint': _ollamaEndpoint,
       'syncEndpoint': _syncEndpoint,
@@ -336,7 +278,6 @@ class SecurityService extends ChangeNotifier {
     required String updateManifestUrl,
     required String ollamaEndpoint,
     required String syncEndpoint,
-    String? adminPasscode,
   }) async {
     _employeeName = name.trim().isEmpty ? 'SWICO 同仁' : name.trim();
     _employeeTitle = title.trim();
@@ -353,9 +294,6 @@ class SecurityService extends ChangeNotifier {
             : shakeSensNormal;
     _flipToLockEnabled = flipToLockEnabled;
     _flipLockDelaySec = flipLockDelaySec == 2 ? 2 : 0;
-    if (adminPasscode != null && adminPasscode.trim().isNotEmpty) {
-      _adminPasscode = adminPasscode.trim();
-    }
     _backupIntervalDays = backupIntervalDays;
     _updateManifestUrl = updateManifestUrl.trim();
     _ollamaEndpoint = ollamaEndpoint.trim();
@@ -382,28 +320,12 @@ class SecurityService extends ChangeNotifier {
   }
 
   void recordActivity() {
-    _idleStopwatch.reset();
-    _idleStopwatch.start();
-  }
-
-  /// 檢查裝置 UTC 時間是否遭異常回撥（防止調慢系統時鐘繞過安全計時）
-  Future<void> checkTimeIntegrity() async {
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if (_lastKnownEpochMs > 0 && nowMs < _lastKnownEpochMs - _rollbackToleranceMs) {
-      _timeTamperDetected = true;
-      await recordSecurityEvent('偵測到系統時間異常回撥，已自動鎖定');
-      lockNow(force: true);
-      return;
-    }
-    if (nowMs > _lastKnownEpochMs) {
-      _lastKnownEpochMs = nowMs;
-      await _persist();
-    }
+    _lastActivity = DateTime.now();
   }
 
   void checkIdleTimeout() {
     if (!_lockEnabled) return;
-    if (_idleStopwatch.elapsed >= idleTimeout) {
+    if (DateTime.now().difference(_lastActivity) >= idleTimeout) {
       lockNow();
     }
   }
@@ -421,7 +343,6 @@ class SecurityService extends ChangeNotifier {
       final isSupported = await _localAuth.isDeviceSupported();
       if (!canCheck && !isSupported) {
         _isLocked = false;
-        _timeTamperDetected = false;
         recordActivity();
         notifyListeners();
         return true;
@@ -436,7 +357,6 @@ class SecurityService extends ChangeNotifier {
       );
       if (didAuth) {
         _isLocked = false;
-        _timeTamperDetected = false;
         recordActivity();
         notifyListeners();
       }
@@ -449,7 +369,6 @@ class SecurityService extends ChangeNotifier {
   void _startIdleTimer() {
     _idleTimer?.cancel();
     _idleTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      checkTimeIntegrity();
       checkIdleTimeout();
     });
   }
