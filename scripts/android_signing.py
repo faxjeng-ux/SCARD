@@ -113,6 +113,10 @@ def verify(root, signer):
                      "APK signature verification").decode("utf-8", errors="replace")
     digests = re.findall(r"Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F]+)", output)
     if [digest.lower() for digest in digests] != [expected]:
+        print("Expected public certificate SHA-256: " + expected)
+        for line in output.splitlines():
+            if "certificate SHA-256 digest:" in line:
+                print(line)
         raise ValueError("APK signer does not match the configured release certificate.")
     (apk.parent / "signing-verification.txt").write_text(
         "APK signature verified; signer matches the configured release keystore.\n"
