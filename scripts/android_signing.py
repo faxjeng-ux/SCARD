@@ -111,8 +111,13 @@ def verify(root, signer):
     expected = hashlib.sha256(certificate).hexdigest()
     output = checked([signer, "verify", "--verbose", "--print-certs", str(apk)],
                      "APK signature verification").decode("utf-8", errors="replace")
-    digests = re.findall(r"Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F]+)", output)
-    if [digest.lower() for digest in digests] != [expected]:
+    # Recent SDK tools label scheme-specific certificates "V2 Signer:".
+    digests = re.findall(
+        r"^(?:Signer #\d+|V[123](?:\.\d+)? Signer):? certificate SHA-256 digest:\s*([0-9a-fA-F]+)\s*$",
+        output, re.M,
+    )
+    extra_signers = any(int(n) != 1 for n in re.findall(r"Signer #(\d+)", output))
+    if not digests or extra_signers or any(digest.lower() != expected for digest in digests):
         print("Expected public certificate SHA-256: " + expected)
         for line in output.splitlines():
             if "certificate SHA-256 digest:" in line:

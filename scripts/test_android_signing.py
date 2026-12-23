@@ -80,6 +80,11 @@ class ReleaseSigningTests(unittest.TestCase):
             ]):
                 signing.verify(root, "apksigner")
             self.assertTrue((target / "signing-verification.txt").exists())
+            with patch.object(signing, "checked", side_effect=[
+                b"certificate fixture",
+                f"V2 Signer: certificate SHA-256 digest: {digest}\nV3 Signer: certificate SHA-256 digest: {digest}".encode()
+            ]):
+                signing.verify(root, "apksigner")
 
 
 if __name__ == "__main__":
