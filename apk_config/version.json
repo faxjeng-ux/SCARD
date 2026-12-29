@@ -1,7 +1,7 @@
 {
   "version": "2.9.1",
   "build": 17,
-  "apk_url": "https://drive.google.com/uc?export=download&id=請替換為GoogleDrive真實檔案ID",
+  "apk_url": "https://drive.usercontent.google.com/download?id=1j7FKjho9sxzFdsFOZKpQC88tHBjnJ3hr&export=download&confirm=t",
   "ios_url": "",
-  "notes": "1. 新增雲端雙向同步（ScardCloudSync / SCARD_BACKUP_V4）\n2. 修復 version.json build 編號與更新連結對齊\n3. 含 v2.9.0 既有更新（3 套 UI 模板、繁簡查詢修復、名片王匯入）"
+  "notes": "固定 SWICO 正式簽章並驗證通過；修正 APK 下載連結。保留雲端同步、三套 UI、繁簡搜尋與名片王匯入功能。首次不同簽章切換請先匯出並確認備份；已安裝 build 17 者請手動下載。iOS 版本尚未發布。"
 }
