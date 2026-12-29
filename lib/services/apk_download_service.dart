@@ -41,15 +41,15 @@ class ApkDownloadService {
       sink = file.openWrite();
       var received = 0;
       final total = response.contentLength;
-      await sink.addStream(response.stream.timeout(timeout).map((chunk) {
+      await for (final chunk in response.stream.timeout(timeout)) {
         checkCancelled();
         received += chunk.length;
         if (total != null && received > total) {
           throw const FormatException('APK 下載長度與伺服器資訊不符');
         }
+        sink.add(chunk);
         onProgress?.call(received, total);
-        return chunk;
-      }));
+      }
       await sink.flush();
       await sink.close();
       sink = null;
