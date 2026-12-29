@@ -112,6 +112,9 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Test application regressions
+        run: flutter test test/apk_download_service_test.dart
+
       - name: Configure fixed release signing (required)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

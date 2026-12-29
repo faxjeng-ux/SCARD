@@ -5,10 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'security_service.dart';
+import 'apk_download_service.dart';
 
 class AppUpdateInfo {
   final String version;
@@ -27,6 +27,7 @@ class AppUpdateInfo {
 }
 
 class UpdateService {
+  static bool _downloadInProgress = false;
   static Future<String> getCurrentVersionLabel() async {
     final info = await PackageInfo.fromPlatform();
     return 'v${info.version} (${info.buildNumber})';
@@ -155,113 +156,90 @@ class UpdateService {
     BuildContext context,
     String apkUrl,
   ) async {
+    if (!context.mounted || _downloadInProgress) return;
+    _downloadInProgress = true;
     final progress = ValueNotifier<double?>(null);
     final statusText = ValueNotifier<String>('正在連線至更新伺服器...');
-    bool cancelled = false;
+    var cancelled = false;
     final client = http.Client();
-
-    if (!context.mounted) return;
-    showDialog(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('下載新版 S-CARD'),
-        content: ValueListenableBuilder<double?>(
-          valueListenable: progress,
-          builder: (_, val, __) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              LinearProgressIndicator(value: val),
-              const SizedBox(height: 12),
-              ValueListenableBuilder<String>(
-                valueListenable: statusText,
-                builder: (_, text, __) => Text(
-                  text,
-                  style: const TextStyle(fontSize: 13),
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('下載新版 S-CARD'),
+          content: ValueListenableBuilder<double?>(
+            valueListenable: progress,
+            builder: (_, value, __) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LinearProgressIndicator(value: value),
+                const SizedBox(height: 12),
+                ValueListenableBuilder<String>(
+                  valueListenable: statusText,
+                  builder: (_, text, __) => Text(text),
                 ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              cancelled = true;
-              client.close();
-              Navigator.pop(ctx);
-            },
-            child: const Text('取消'),
-          ),
-        ],
-      ),
-    );
-
-    try {
-      final request = http.Request('GET', Uri.parse(apkUrl));
-      final streamed =
-          await client.send(request).timeout(const Duration(seconds: 30));
-
-      final contentType =
-          (streamed.headers['content-type'] ?? '').toLowerCase();
-      if (streamed.statusCode != 200 || contentType.contains('text/html')) {
-        throw Exception('伺服器回傳非 APK 檔案（可能需透過瀏覽器確認大檔下載）');
-      }
-
-      final total = streamed.contentLength ?? 0;
-      int received = 0;
-      final dir = await getTemporaryDirectory();
-      final apkFile = File(p.join(dir.path, 'scard_update.apk'));
-      final sink = apkFile.openWrite();
-
-      await for (final chunk in streamed.stream) {
-        if (cancelled) {
-          await sink.close();
-          return;
-        }
-        sink.add(chunk);
-        received += chunk.length;
-        final mb = (received / (1024 * 1024)).toStringAsFixed(1);
-        if (total > 0) {
-          progress.value = received / total;
-          final totalMb = (total / (1024 * 1024)).toStringAsFixed(1);
-          statusText.value = '已下載 $mb MB / $totalMb MB';
-        } else {
-          statusText.value = '已下載 $mb MB...';
-        }
-      }
-      await sink.flush();
-      await sink.close();
-
-      // 驗證 APK 完整性（必須為 ZIP/APK 'PK' 檔頭且大於 1 MB）
-      final size = await apkFile.length();
-      final header = await apkFile.openRead(0, 2).first;
-      final isZipHeader =
-          header.length >= 2 && header[0] == 0x50 && header[1] == 0x4B;
-      if (!isZipHeader || size < 1024 * 1024) {
-        throw Exception('下載的 APK 檔案不完整（${(size / 1024).round()} KB）');
-      }
-
-      if (context.mounted) Navigator.pop(context);
-
-      final result = await OpenFilex.open(apkFile.path);
-      if (context.mounted && result.type != ResultType.done) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '無法自動開啟安裝程式（${result.message}），請確認已允許「安裝未知應用程式」。',
+              ],
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                cancelled = true;
+                statusText.value = '正在取消下載...';
+                client.close();
+              },
+              child: const Text('取消'),
+            ),
+          ],
+        ),
+      ),
+    );
+    void closeDownloadDialog() {
+      // Remove only our own route, including when the installer throws later.
+      if (route.isActive && navigator.mounted) navigator.removeRoute(route);
+    }
+
+    navigator.push(route);
+    try {
+      final file = await ApkDownloadService.download(
+        client: client,
+        uri: Uri.parse(apkUrl),
+        temporaryDirectory: await getTemporaryDirectory(),
+        isCancelled: () => cancelled || !context.mounted || !route.isActive,
+        onProgress: (received, total) {
+          final mb = (received / (1024 * 1024)).toStringAsFixed(1);
+          progress.value = total != null && total > 0 ? received / total : null;
+          statusText.value = total != null && total > 0
+              ? '已下載 $mb MB / ${(total / (1024 * 1024)).toStringAsFixed(1)} MB'
+              : '已下載 $mb MB...';
+        },
+      );
+      closeDownloadDialog();
+      if (cancelled || !context.mounted) return;
+      final result = await OpenFilex.open(file.path);
+      if (context.mounted && result.type != ResultType.done) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(
+            '無法自動開啟安裝程式（${result.message}），請確認已允許「安裝未知應用程式」。',
+          )),
         );
       }
     } catch (e) {
-      if (cancelled || !context.mounted) return;
-      Navigator.pop(context);
-      _showRetryDialog(context, apkUrl, e.toString());
+      closeDownloadDialog();
+      if (!cancelled && e is! ApkDownloadCancelled && context.mounted) {
+        _showRetryDialog(context, apkUrl, e.toString());
+      }
     } finally {
       client.close();
+      closeDownloadDialog();
+      await route.completed;
       progress.dispose();
       statusText.dispose();
+      _downloadInProgress = false;
     }
   }
 
