@@ -68,6 +68,8 @@ class SecurityService extends ChangeNotifier {
   String _updateManifestUrl = '';
   String _ollamaEndpoint = '';
   String _syncEndpoint = '';
+  String _cloudAuthToken = '';
+  String _cloudAuthEmail = '';
   int _backupIntervalDays = 7;
   DateTime? _lastBackupAt;
   DateTime _lastActivity = DateTime.now();
@@ -112,6 +114,9 @@ class SecurityService extends ChangeNotifier {
       : defaultManifestUrl;
   String get ollamaEndpoint => _ollamaEndpoint;
   String get syncEndpoint => _syncEndpoint;
+  String get cloudAuthToken => _cloudAuthToken;
+  String get cloudAuthEmail => _cloudAuthEmail;
+  bool get hasCloudAuth => _cloudAuthToken.isNotEmpty;
   int get backupIntervalDays => _backupIntervalDays;
   DateTime? get lastBackupAt => _lastBackupAt;
 
@@ -191,6 +196,8 @@ class SecurityService extends ChangeNotifier {
         _updateManifestUrl = (data['updateManifestUrl'] ?? '') as String;
         _ollamaEndpoint = (data['ollamaEndpoint'] ?? '') as String;
         _syncEndpoint = (data['syncEndpoint'] ?? '') as String;
+        _cloudAuthToken = (data['cloudAuthToken'] ?? '') as String;
+        _cloudAuthEmail = (data['cloudAuthEmail'] ?? '') as String;
         _backupIntervalDays = (data['backupIntervalDays'] ?? 7) as int;
         final lastStr = data['lastBackupAt'] as String?;
         if (lastStr != null) _lastBackupAt = DateTime.tryParse(lastStr);
@@ -221,9 +228,28 @@ class SecurityService extends ChangeNotifier {
       'updateManifestUrl': _updateManifestUrl,
       'ollamaEndpoint': _ollamaEndpoint,
       'syncEndpoint': _syncEndpoint,
+      'cloudAuthToken': _cloudAuthToken,
+      'cloudAuthEmail': _cloudAuthEmail,
       'backupIntervalDays': _backupIntervalDays,
       'lastBackupAt': _lastBackupAt?.toIso8601String(),
     }));
+  }
+
+  Future<void> setCloudAuth({
+    required String email,
+    required String token,
+  }) async {
+    _cloudAuthEmail = email.trim().toLowerCase();
+    _cloudAuthToken = token;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> clearCloudAuth() async {
+    _cloudAuthToken = '';
+    _cloudAuthEmail = '';
+    await _persist();
+    notifyListeners();
   }
 
   Future<void> saveMyCardImage(String path) async {

@@ -113,7 +113,7 @@ jobs:
         run: flutter pub get
 
       - name: Test application regressions
-        run: flutter test test/apk_download_service_test.dart
+        run: flutter test test/apk_download_service_test.dart test/scard_cloud_sync_test.dart
 
       - name: Configure fixed release signing (required)
         env:

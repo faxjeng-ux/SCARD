@@ -1,7 +1,7 @@
 name: s_card
-description: S-CARD v2.9.2 - SWICO On-Device 4-Language Business Card & Cloud Sync App (Android & iOS).
+description: S-CARD v2.9.3 - SWICO On-Device 4-Language Business Card & Cloud Sync App (Android & iOS).
 publish_to: 'none'
-version: 2.9.2+18
+version: 2.9.3+19
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

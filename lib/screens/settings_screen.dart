@@ -25,6 +25,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _updateUrlCtrl;
   late final TextEditingController _ollamaCtrl;
   late final TextEditingController _syncCtrl;
+  late final TextEditingController _cloudPasswordCtrl;
   late String _selectedRole;
   late String _selectedPlant;
   late String _selectedTemplate;
@@ -50,6 +51,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _updateUrlCtrl = TextEditingController(text: _security.updateManifestUrl);
     _ollamaCtrl = TextEditingController(text: _security.ollamaEndpoint);
     _syncCtrl = TextEditingController(text: _security.syncEndpoint);
+    _cloudPasswordCtrl = TextEditingController();
     _selectedRole = _security.role;
     _selectedPlant = BusinessCard.swicoPlants.contains(_security.employeePlant)
         ? _security.employeePlant
@@ -84,6 +86,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _updateUrlCtrl.dispose();
     _ollamaCtrl.dispose();
     _syncCtrl.dispose();
+    _cloudPasswordCtrl.dispose();
     super.dispose();
   }
 
@@ -218,6 +221,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<String?> _ensureCloudAuthToken(String email) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    final password = _cloudPasswordCtrl.text;
+    if (password.isEmpty &&
+        _security.cloudAuthToken.isNotEmpty &&
+        _security.cloudAuthEmail == normalizedEmail) {
+      return _security.cloudAuthToken;
+    }
+    if (password.length < 6) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('請輸入至少 6 碼登入密碼以進行雲端身分驗證')),
+        );
+      }
+      return null;
+    }
+    final auth = await ScardCloudSync.authenticate(
+      email: normalizedEmail,
+      password: password,
+    );
+    await _security.setCloudAuth(email: auth.email, token: auth.token);
+    _cloudPasswordCtrl.clear();
+    return auth.token;
+  }
+
   Future<void> _pushToCloud() async {
     final email = _emailCtrl.text.trim();
     if (email.isEmpty) {
@@ -228,10 +256,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     setState(() => _busyCloudSync = true);
     try {
-      await ScardCloudSync.pushCurrentCards(email: email);
+      final token = await _ensureCloudAuthToken(email);
+      if (token == null) return;
+      await ScardCloudSync.pushCurrentCards(email: email, authToken: token);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('✅ 已成功推送最新名片與設定檔至雲端')),
+      );
+    } on CloudAuthUnauthorizedException catch (e) {
+      await _security.clearCloudAuth();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('驗證失敗：$e')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -253,7 +289,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     setState(() => _busyCloudSync = true);
     try {
-      final res = await ScardCloudSync.pullAndRestore(email: email);
+      final token = await _ensureCloudAuthToken(email);
+      if (token == null) return;
+      final res = await ScardCloudSync.pullAndRestore(email: email, authToken: token);
       if (!mounted) return;
       if (res == null) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -271,6 +309,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
         widget.onProfileSaved?.call();
       }
+    } on CloudAuthUnauthorizedException catch (e) {
+      await _security.clearCloudAuth();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('驗證失敗：$e')),
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -530,6 +574,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onChanged: (_) {
               if (_emailError != null) setState(() => _emailError = null);
             },
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _cloudPasswordCtrl,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: '登入密碼（網頁與 App 共用驗證，至少 6 碼）',
+              hintText: _security.hasCloudAuth ? '已通過驗證（留空可沿用目前憑證）' : '首次登入即設定此密碼',
+            ),
           ),
           const SizedBox(height: 10),
           DropdownButtonFormField<String>(
