@@ -148,6 +148,16 @@ jobs:
           fi
           python3 scripts/android_signing.py verify --apksigner "$APKSIGNER"
 
+      - name: Prepare versioned APK filename
+        run: |
+          VERSION_LINE=$(grep '^version:' pubspec.yaml | head -n 1 | awk '{print $2}' | tr -d '\r')
+          APP_VER="${VERSION_LINE%%+*}"
+          APP_BUILD="${VERSION_LINE#*+}"
+          VERSIONED_APK="build/app/outputs/flutter-apk/S-CARD_v${APP_VER}_build${APP_BUILD}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$VERSIONED_APK"
+          echo "VERSIONED_APK=$VERSIONED_APK" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=s-card-swico-v${APP_VER}-build${APP_BUILD}-apk" >> "$GITHUB_ENV"
+
       - name: Remove signing material
         if: always()
         run: |
@@ -156,8 +166,8 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: s-card-swico-apk
+          name: ${{ env.ARTIFACT_NAME }}
           if-no-files-found: error
           path: |
-            build/app/outputs/flutter-apk/app-release.apk
+            ${{ env.VERSIONED_APK }}
             build/app/outputs/flutter-apk/signing-verification.txt
