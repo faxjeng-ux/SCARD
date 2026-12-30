@@ -47,7 +47,11 @@ void main() {
 
   test('authenticate throws CloudAuthUnauthorizedException on 401', () async {
     final client = MockClient(
-      (_) async => http.Response(jsonEncode({'error': '信箱或密碼錯誤'}), 401),
+      (_) async => http.Response(
+        jsonEncode({'error': '信箱或密碼錯誤'}),
+        401,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      ),
     );
     await expectLater(
       ScardCloudSync.authenticate(

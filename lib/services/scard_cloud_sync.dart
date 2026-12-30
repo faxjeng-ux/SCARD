@@ -63,7 +63,7 @@ class ScardCloudSync {
             }),
           )
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
       if (res.statusCode != 200 || body['ok'] != true || body['token'] == null) {
         final msg = (body['error'] ?? '身分驗證失敗 (HTTP ${res.statusCode})').toString();
         if (res.statusCode == 401) {
@@ -156,7 +156,7 @@ class ScardCloudSync {
       throw Exception('雲端拉取失敗 (HTTP ${res.statusCode})');
     }
 
-    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    final body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
     if (body['exists'] != true || body['data']?['backup'] == null) {
       return null;
     }
